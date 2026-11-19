@@ -346,10 +346,15 @@ class ChannelManager:
     @staticmethod
     def _resolve_dingtalk_bots(config: DingTalkConfig) -> list[DingTalkBotConfig]:
         if config.bots:
-            return [
-                bot.model_copy(update={"name": bot.name or f"bot-{idx + 1}"})
-                for idx, bot in enumerate(config.bots)
-            ]
+            resolved: list[DingTalkBotConfig] = []
+            for idx, bot in enumerate(config.bots):
+                updates: dict[str, Any] = {"name": bot.name or f"bot-{idx + 1}"}
+                if not bot.defer_board_images and config.defer_board_images:
+                    updates["defer_board_images"] = True
+                if not bot.board_business_domain and config.board_business_domain:
+                    updates["board_business_domain"] = config.board_business_domain
+                resolved.append(bot.model_copy(update=updates))
+            return resolved
         if config.client_id:
             return [
                 DingTalkBotConfig(

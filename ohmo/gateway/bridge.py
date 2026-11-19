@@ -198,10 +198,24 @@ class OhmoGatewayBridge:
 
     @staticmethod
     def _is_dingtalk_new_dialog_command(message) -> bool:
-        return (
-            (message.channel == "dingtalk" or str(message.channel).startswith("dingtalk:"))
-            and message.content.strip() == "新建对话"
+        ch = str(message.channel or "")
+        is_im_channel = ch in ("dingtalk", "weixin", "wecom", "feishu") or ch.startswith(
+            ("dingtalk:", "weixin:", "wecom:", "feishu:")
         )
+        if not is_im_channel:
+            return False
+        text = (message.content or "").strip().lower()
+        return text in {
+            "新建对话",
+            "新对话",
+            "换个话题",
+            "换个问题",
+            "重新开始",
+            "清空上下文",
+            "清空记忆",
+            "/new",
+            "/reset",
+        }
 
     async def _handle_new_dialog(self, message, session_key: str) -> None:
         await self._interrupt_session(
@@ -257,15 +271,6 @@ class OhmoGatewayBridge:
                     reply_media = [str(path) for path in raw_media] if isinstance(raw_media, list) else []
                     continue
                 if not update.text:
-                    continue
-                if update.kind == "tool_hint" and _is_dingtalk_channel(message.channel):
-                    logger.info(
-                        "ohmo outbound update suppressed channel=%s chat_id=%s session_key=%s kind=%s",
-                        message.channel,
-                        message.chat_id,
-                        session_key,
-                        update.kind,
-                    )
                     continue
                 update_text = (
                     _format_stream_error(update.text, channel=message.channel)

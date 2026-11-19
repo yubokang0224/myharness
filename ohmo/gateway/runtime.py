@@ -125,7 +125,23 @@ class OhmoSessionRuntimePool:
         # Last recorded cumulative usage per session; engines are reused across
         # turns so per-turn usage is the delta against this baseline.
         self._session_usage_baseline: dict[str, tuple[int, int]] = {}
+        self._session_last_active_at: dict[str, float] = {}
         self._artifact_roots = _compute_artifact_roots(self._cwd, self._workspace)
+
+    @staticmethod
+    def _channel_idle_reset_seconds() -> float:
+        """移动端 IM 会话空闲超过该秒数后，下一条消息自动归档旧会话并开启新对话（默认 20 分钟）。"""
+        raw = os.environ.get("OHMO_CHANNEL_IDLE_RESET_SECONDS", "").strip()
+        if raw:
+            try:
+                return max(0.0, float(raw))
+            except ValueError:
+                pass
+        return 20 * 60.0
+
+    @staticmethod
+    def _is_remote_im_session_key(session_key: str) -> bool:
+        return str(session_key or "").startswith(("dingtalk:", "weixin:", "wecom:", "feishu:"))
 
     @property
     def active_sessions(self) -> int:
@@ -163,12 +179,32 @@ class OhmoSessionRuntimePool:
         latest_settings = load_settings()
         effective = resolve_agent_settings(latest_settings, agent_def)
         fingerprint = runtime_config_fingerprint(effective, agent_def)
+        now_ts = time.time()
+        idle_limit = self._channel_idle_reset_seconds()
+        is_remote_im = self._is_remote_im_session_key(session_key)
         bundle = self._bundles.get(session_key)
+        if (
+            bundle is not None
+            and is_remote_im
+            and idle_limit > 0
+            and len(getattr(bundle.engine, "messages", []) or []) > 0
+        ):
+            last_active = self._session_last_active_at.get(session_key)
+            if last_active is not None and (now_ts - last_active) > idle_limit:
+                logger.info(
+                    "ohmo runtime auto-resetting idle channel session session_key=%s idle_sec=%.0f",
+                    session_key,
+                    now_ts - last_active,
+                )
+                await self.reset_session(session_key)
+                bundle = None
+
         if bundle is not None and self._config_fingerprints.get(session_key) != fingerprint:
             bundle = await self._refresh_bundle(session_key, bundle, latest_user_prompt)
             self._bundles[session_key] = bundle
         self._config_fingerprints[session_key] = fingerprint
         if bundle is not None:
+            self._session_last_active_at[session_key] = now_ts
             self._apply_agent_tool_policy(bundle, agent_def)
             logger.info(
                 "ohmo runtime reusing session session_key=%s session_id=%s prompt=%r",
@@ -180,6 +216,16 @@ class OhmoSessionRuntimePool:
             return bundle
 
         snapshot = self._session_backend.load_latest_for_session_key(session_key)
+        if snapshot and is_remote_im and idle_limit > 0:
+            snap_ts = float(snapshot.get("created_at") or 0.0)
+            if snap_ts > 0 and (now_ts - snap_ts) > idle_limit:
+                logger.info(
+                    "ohmo runtime skipping stale channel snapshot session_key=%s age_sec=%.0f",
+                    session_key,
+                    now_ts - snap_ts,
+                )
+                self._session_backend.delete_latest_for_session_key(session_key)
+                snapshot = None
         logger.info(
             "ohmo runtime creating session session_key=%s restored=%s prompt=%r",
             session_key,
@@ -215,6 +261,7 @@ class OhmoSessionRuntimePool:
             len(snapshot.get("messages") or []) if snapshot else 0,
         )
         self._bundles[session_key] = bundle
+        self._session_last_active_at[session_key] = time.time()
         return bundle
 
     async def stream_message(self, message: InboundMessage, session_key: str):
@@ -744,6 +791,25 @@ class OhmoSessionRuntimePool:
                     if path in artifact_paths:
                         artifact_paths.remove(path)
                     artifact_paths.append(path)
+                meta = event.metadata if isinstance(event.metadata, dict) else {}
+                if event.tool_name == "ask_agent" and meta.get("team_dispatch"):
+                    speaker = str(meta.get("speaker_agent") or "团队成员").strip()
+                    sub_calls = meta.get("tool_calls") if isinstance(meta.get("tool_calls"), list) else []
+                    kb_count = sum(
+                        1
+                        for c in sub_calls
+                        if isinstance(c, dict) and c.get("tool_name") == "kb_search"
+                    )
+                    kb_note = f"（已检索企业知识库 {kb_count} 次）" if kb_count > 0 else ""
+                    yield GatewayStreamUpdate(
+                        kind="tool_hint",
+                        text=f"✅ 【{speaker}】已完成分析{kb_note}",
+                        metadata={
+                            "_progress": True,
+                            "_tool_hint": True,
+                            "_session_key": session_key,
+                        },
+                    )
             return
         if isinstance(event, ErrorEvent):
             if turn_stats is not None:
@@ -935,6 +1001,7 @@ class OhmoSessionRuntimePool:
             reset_any = True
         self._session_agents.pop(session_key, None)
         self._session_metadata.pop(session_key, None)
+        self._session_last_active_at.pop(session_key, None)
         return reset_any
 
     def _runtime_system_prompt(
@@ -979,6 +1046,19 @@ class OhmoSessionRuntimePool:
                     base_prompt = f"{base_prompt}\n\n{dynamic_suffix[idx:]}"
                 else:
                     base_prompt = f"{base_prompt}{dynamic_suffix}"
+        if (
+            hasattr(bundle, "engine")
+            and len(getattr(bundle.engine, "messages", []) or []) >= 2
+        ):
+            topic_isolation_rule = (
+                "\n\n## 即时通讯多轮对话防干扰准则\n"
+                "用户在钉钉/微信/飞书等移动端聊天窗口中通常不会手动点击“新建对话”，可能在同一窗口中直接切换新话题。\n"
+                "1. 收到最新消息时，请先判断其是否与上一轮对话属于同一个连续任务；\n"
+                "2. **若最新消息是一个全新的独立问题、新的业务/标准查询或上传了新的独立图片/单据，请完全聚焦于最新消息本身，主动忽略历史记录中不相关的旧话题、旧数据与旧结论，严禁将前面轮次的无关信息混入本次回答**；\n"
+                "3. 仅当最新消息明确是对上一轮内容的追问、补充、修改或确认时，才结合上一轮上下文回答。"
+            )
+            if "即时通讯多轮对话防干扰准则" not in base_prompt:
+                base_prompt = f"{base_prompt}{topic_isolation_rule}"
         return base_prompt
 
     @staticmethod
@@ -1371,6 +1451,25 @@ def _format_chinese_tool_hint(
     """将工具调用提示转换为符合中文业务语境的直观描述。"""
     name = str(tool_name or "").strip()
     inp = tool_input if isinstance(tool_input, dict) else {}
+    if name == "kb_search":
+        query = str(inp.get("query") or "").strip()
+        if query:
+            short_q = query if len(query) <= 36 else query[:35] + "…"
+            return f"🔎 正在检索企业知识库：「{short_q}」…"
+        return "🔎 正在检索企业知识库…"
+    if name == "ask_agent":
+        target = str(inp.get("agent_name") or inp.get("name") or inp.get("expert") or "").strip()
+        task_desc = str(inp.get("message") or inp.get("prompt") or "").strip()
+        first_line = task_desc.splitlines()[0].strip() if task_desc else ""
+        if len(first_line) > 32:
+            first_line = first_line[:31] + "…"
+        if target and first_line:
+            return f"🤝 正在调度【{target}】协同处理：{first_line}"
+        if target:
+            return f"🤝 正在调度【{target}】协同会诊…"
+        return "🤝 正在调度团队成员协同处理…"
+    if name == "agent_list":
+        return "📋 正在核对团队成员名单与职责分工…"
     if name == "internal_api_request":
         path = str(inp.get("path") or "").strip()
         lowered = path.lower()
@@ -1422,9 +1521,16 @@ def _format_channel_progress(
         "dingtalk",
         "qq",
         "wechat",
+        "weixin",
+        "wecom",
     }:
         return text
-    prefers_chinese = _prefers_chinese_progress(content) or base_channel == "dingtalk"
+    prefers_chinese = _prefers_chinese_progress(content) or base_channel in {
+        "dingtalk",
+        "feishu",
+        "weixin",
+        "wecom",
+    }
     if kind == "thinking":
         seed = f"{session_key}|{content}".encode("utf-8")
         phrases = _CHANNEL_THINKING_PHRASES if prefers_chinese else _CHANNEL_THINKING_PHRASES_EN
