@@ -1,0 +1,1304 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>小锦 · 全息语音核心</title>
+<style>
+  :root {
+    --bg-deep: #030712;
+    --bg-panel: rgba(8, 18, 36, 0.68);
+    --bg-panel-strong: rgba(6, 14, 28, 0.86);
+    --line: rgba(56, 189, 248, 0.22);
+    --line-strong: rgba(56, 189, 248, 0.55);
+    --text: #e2f1ff;
+    --muted: #7aa2c4;
+    --accent: #38bdf8;
+    --accent-2: #22d3ee;
+    --accent-rgb: 56, 189, 248;
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --err: #fb7185;
+    --font-ui: "Microsoft YaHei", "PingFang SC", system-ui, -apple-system, sans-serif;
+    --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  }
+
+  /* 主题色随核心运行态与情绪动态流转 */
+  body[data-theme="idle"]      { --accent: #38bdf8; --accent-2: #60a5fa; --accent-rgb: 56, 189, 248; }
+  body[data-theme="listening"] { --accent: #22d3ee; --accent-2: #34d399; --accent-rgb: 34, 211, 238; }
+  body[data-theme="thinking"]  { --accent: #fbbf24; --accent-2: #f97316; --accent-rgb: 251, 191, 36; }
+  body[data-theme="speaking"]  { --accent: #38bdf8; --accent-2: #818cf8; --accent-rgb: 56, 189, 248; }
+  body[data-theme="happy"]     { --accent: #34d399; --accent-2: #22d3ee; --accent-rgb: 52, 211, 153; }
+  body[data-theme="sorry"]     { --accent: #a78bfa; --accent-2: #60a5fa; --accent-rgb: 167, 139, 250; }
+  body[data-theme="serious"]   { --accent: #f59e0b; --accent-2: #38bdf8; --accent-rgb: 245, 158, 11; }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    overflow: hidden;
+    font: 14px/1.6 var(--font-ui);
+    color: var(--text);
+    background:
+      radial-gradient(circle at 28% 50%, rgba(var(--accent-rgb), 0.13), transparent 46%),
+      radial-gradient(circle at 82% 20%, rgba(14, 165, 233, 0.08), transparent 40%),
+      linear-gradient(160deg, #02050d 0%, #050d1c 55%, #030916 100%);
+    transition: background 0.6s ease;
+  }
+
+  /* 全屏背景粒子画布与细微扫描网格 */
+  #bgCanvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+    pointer-events: none;
+  }
+  .grid-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    background-image:
+      linear-gradient(rgba(56, 189, 248, 0.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(56, 189, 248, 0.035) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(circle at 50% 50%, black 42%, transparent 96%);
+  }
+
+  /* 四角 HUD 瞄准装饰角标 */
+  .hud-corner {
+    position: fixed;
+    width: 24px;
+    height: 24px;
+    z-index: 2;
+    pointer-events: none;
+    border-color: rgba(var(--accent-rgb), 0.48);
+    border-style: solid;
+    transition: border-color 0.4s ease;
+  }
+  .hud-corner.tl { top: 12px; left: 12px; border-width: 2px 0 0 2px; }
+  .hud-corner.tr { top: 12px; right: 12px; border-width: 2px 2px 0 0; }
+  .hud-corner.bl { bottom: 12px; left: 12px; border-width: 0 0 2px 2px; }
+  .hud-corner.br { bottom: 12px; right: 12px; border-width: 0 2px 2px 0; }
+
+  /* 整体页面骨架 */
+  .shell {
+    position: relative;
+    z-index: 3;
+    height: 100%;
+    display: grid;
+    grid-template-rows: auto 1fr;
+    padding: 18px 22px 20px;
+    gap: 16px;
+  }
+
+  /* 顶部全息状态栏 */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding: 10px 16px;
+    background: var(--bg-panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    backdrop-filter: blur(14px);
+    box-shadow: 0 0 28px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .brand-mark {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 12px var(--accent), 0 0 24px rgba(var(--accent-rgb), 0.65);
+    animation: pulseDot 2.2s infinite ease-in-out;
+  }
+  .brand-title {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+    color: #f0f9ff;
+    text-shadow: 0 0 14px rgba(var(--accent-rgb), 0.55);
+  }
+  .brand-sub {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+    letter-spacing: 0.8px;
+  }
+
+  .telemetry {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: rgba(10, 24, 48, 0.72);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .chip i {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+  .chip.ok { border-color: rgba(52, 211, 153, 0.45); color: #a7f3d0; }
+  .chip.ok i { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+
+  /* 登录行 */
+  .auth-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .auth-bar input {
+    width: 118px;
+    padding: 6px 10px;
+    font-size: 13px;
+  }
+  .auth-bar input#password { width: 156px; }
+  .auth-bar.logged-in .auth-inputs { display: none; }
+  .auth-inputs { display: flex; align-items: center; gap: 8px; }
+
+  /* 输入框与按钮统一样式 */
+  input, select {
+    font: inherit;
+    color: var(--text);
+    background: rgba(4, 12, 26, 0.82);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 7px 10px;
+    outline: none;
+    transition: border-color 0.2s, box-shadow 0.2s;
+  }
+  input::placeholder { color: rgba(122, 162, 196, 0.55); }
+  input:focus, select:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.22);
+  }
+  select option { background: #071326; color: var(--text); }
+
+  button {
+    font: inherit;
+    border-radius: 9px;
+    padding: 7px 14px;
+    cursor: pointer;
+    border: 1px solid var(--line-strong);
+    color: #e0f2fe;
+    background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.24), rgba(var(--accent-rgb), 0.08));
+    transition: transform 0.14s, box-shadow 0.2s, border-color 0.2s, background 0.2s;
+  }
+  button:hover:not(:disabled) {
+    border-color: var(--accent);
+    box-shadow: 0 0 16px rgba(var(--accent-rgb), 0.35);
+    transform: translateY(-1px);
+  }
+  button:active:not(:disabled) { transform: translateY(0); }
+  button:disabled { opacity: 0.38; cursor: not-allowed; }
+  button.primary {
+    padding: 10px 26px;
+    font-weight: 600;
+    letter-spacing: 1px;
+    color: #03111f;
+    border-color: var(--accent);
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    box-shadow: 0 0 22px rgba(var(--accent-rgb), 0.45);
+  }
+  button.primary:hover:not(:disabled) {
+    box-shadow: 0 0 32px rgba(var(--accent-rgb), 0.72);
+  }
+  button.danger {
+    padding: 10px 20px;
+    border-color: rgba(251, 113, 133, 0.65);
+    color: #ffe4e6;
+    background: linear-gradient(135deg, rgba(225, 29, 72, 0.38), rgba(159, 18, 57, 0.22));
+  }
+  button.danger:hover:not(:disabled) {
+    border-color: var(--err);
+    box-shadow: 0 0 20px rgba(251, 113, 133, 0.45);
+  }
+  button.ghost {
+    border-color: var(--line);
+    background: rgba(10, 22, 42, 0.65);
+    color: var(--muted);
+  }
+  button.ghost:hover:not(:disabled) { color: var(--text); }
+
+  /* 主体双栏 */
+  .main {
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(340px, 1.08fr) minmax(360px, 0.92fr);
+    gap: 18px;
+  }
+
+  /* 左侧：全息核心舞台 */
+  .core-panel {
+    position: relative;
+    min-height: 0;
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    padding: 16px 20px 18px;
+    background: var(--bg-panel);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    backdrop-filter: blur(12px);
+    box-shadow: inset 0 0 42px rgba(var(--accent-rgb), 0.05);
+    overflow: hidden;
+  }
+  .core-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+    letter-spacing: 1px;
+  }
+  .core-stage {
+    position: relative;
+    min-height: 280px;
+    display: grid;
+    place-items: center;
+  }
+  #coreCanvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .core-readout {
+    position: absolute;
+    pointer-events: none;
+    text-align: center;
+    display: grid;
+    gap: 4px;
+    padding: 8px 16px;
+  }
+  .core-state {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 3px;
+    color: #f0f9ff;
+    text-shadow: 0 0 18px rgba(var(--accent-rgb), 0.85);
+  }
+  .core-sub {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 1.4px;
+    color: rgba(224, 242, 254, 0.78);
+  }
+
+  /* 底部悬浮控制台 */
+  .dock {
+    display: grid;
+    gap: 10px;
+  }
+  .dock-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .level-track {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .meter {
+    width: 180px;
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.14);
+    overflow: hidden;
+  }
+  .meter > i {
+    display: block;
+    height: 100%;
+    width: 0;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    box-shadow: 0 0 10px var(--accent);
+    transition: width 0.06s linear;
+  }
+  .hint {
+    text-align: center;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  /* 右侧：全息通信终端 */
+  .comms-panel {
+    min-height: 0;
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    background: var(--bg-panel);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    backdrop-filter: blur(12px);
+    overflow: hidden;
+  }
+  .comms-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+    background: rgba(6, 16, 34, 0.55);
+  }
+  .comms-title {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 1px;
+    color: #dbeafe;
+  }
+  .comms-meta {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .log {
+    min-height: 0;
+    overflow-y: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .log::-webkit-scrollbar { width: 6px; }
+  .log::-webkit-scrollbar-thumb {
+    background: rgba(56, 189, 248, 0.28);
+    border-radius: 999px;
+  }
+  .empty-tip {
+    margin: auto;
+    text-align: center;
+    color: var(--muted);
+    font-size: 13px;
+    opacity: 0.78;
+    line-height: 2;
+  }
+
+  .msg {
+    padding: 10px 14px;
+    border-radius: 12px;
+    max-width: 86%;
+    white-space: pre-wrap;
+    word-break: break-word;
+    animation: msgIn 0.24s ease-out;
+  }
+  .msg.user {
+    align-self: flex-end;
+    background: linear-gradient(135deg, rgba(34, 211, 238, 0.2), rgba(56, 189, 248, 0.1));
+    border: 1px solid rgba(34, 211, 238, 0.42);
+    color: #ecfeff;
+  }
+  .msg.bot {
+    align-self: flex-start;
+    background: rgba(12, 26, 52, 0.78);
+    border: 1px solid rgba(var(--accent-rgb), 0.34);
+    box-shadow: 0 0 18px rgba(var(--accent-rgb), 0.08);
+  }
+  .msg.bot.interrupted::after {
+    content: "（已打断）";
+    margin-left: 6px;
+    font-size: 12px;
+    color: var(--warn);
+  }
+
+  .event {
+    align-self: center;
+    font-size: 12px;
+    color: var(--muted);
+    background: rgba(8, 20, 40, 0.8);
+    border: 1px dashed rgba(var(--accent-rgb), 0.3);
+    border-radius: 999px;
+    padding: 3px 12px;
+    animation: msgIn 0.2s ease-out;
+  }
+  .event.err {
+    color: #fecdd3;
+    border-color: rgba(251, 113, 133, 0.55);
+    background: rgba(76, 5, 25, 0.55);
+  }
+
+  .perm {
+    align-self: stretch;
+    border: 1px solid rgba(251, 191, 36, 0.55);
+    background: rgba(66, 32, 6, 0.52);
+    border-radius: 12px;
+    padding: 12px 14px;
+    display: grid;
+    gap: 8px;
+    box-shadow: 0 0 20px rgba(251, 191, 36, 0.12);
+  }
+  .perm-title { color: #fde68a; font-weight: 600; }
+
+  .comms-foot {
+    padding: 10px 16px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    color: var(--muted);
+    background: rgba(6, 16, 34, 0.5);
+  }
+
+  /* 高级设置悬浮抽屉 */
+  .drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    background: rgba(2, 6, 16, 0.65);
+    backdrop-filter: blur(4px);
+    display: none;
+    place-items: center;
+    padding: 16px;
+  }
+  .drawer-backdrop.open { display: grid; }
+  .drawer {
+    width: min(460px, 100%);
+    background: var(--bg-panel-strong);
+    border: 1px solid var(--line-strong);
+    border-radius: 16px;
+    padding: 20px;
+    display: grid;
+    gap: 14px;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.7), 0 0 32px rgba(var(--accent-rgb), 0.2);
+  }
+  .drawer-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .drawer-head h2 { margin: 0; font-size: 16px; color: #f0f9ff; }
+  .drawer label { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
+
+  @keyframes pulseDot {
+    0%, 100% { opacity: 0.75; transform: scale(0.95); }
+    50% { opacity: 1; transform: scale(1.18); }
+  }
+  @keyframes msgIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @media (max-width: 900px) {
+    body { overflow: auto; }
+    .shell { height: auto; min-height: 100%; }
+    .main { grid-template-columns: 1fr; }
+    .core-stage { min-height: 300px; }
+    .comms-panel { min-height: 360px; }
+  }
+</style>
+</head>
+<body data-theme="idle">
+<canvas id="bgCanvas" aria-hidden="true"></canvas>
+<div class="grid-overlay" aria-hidden="true"></div>
+<div class="hud-corner tl" aria-hidden="true"></div>
+<div class="hud-corner tr" aria-hidden="true"></div>
+<div class="hud-corner bl" aria-hidden="true"></div>
+<div class="hud-corner br" aria-hidden="true"></div>
+
+<div class="shell">
+  <!-- 顶部状态与快速认证栏 -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <div class="brand-title">小锦 · 全息语音核心</div>
+        <div class="brand-sub" id="sysSubtitle">NEURAL VOICE INTERFACE // 24KHZ FULL-DUPLEX</div>
+      </div>
+    </div>
+
+    <div class="telemetry">
+      <span id="healthChip" class="chip"><i></i>检测服务中</span>
+      <div id="authBar" class="auth-bar">
+        <div class="auth-inputs">
+          <input id="account" autocomplete="username" placeholder="账号" aria-label="账号" />
+          <input id="password" type="password" autocomplete="current-password" placeholder="输入密码后可直接启动" aria-label="密码" />
+          <button id="loginBtn" type="button">登录</button>
+        </div>
+        <span id="authBadge" class="chip"><i></i>未认证</span>
+        <button id="switchAccountBtn" class="ghost" type="button" style="display:none">切换账号</button>
+        <button id="settingsBtn" class="ghost" type="button">高级设置</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 主界面：左侧粒子核心，右侧对话终端 -->
+  <main class="main">
+    <section class="core-panel" aria-live="polite">
+      <div class="core-header">
+        <span id="coreModeTag">MODE // STANDBY</span>
+        <span id="coreEmotionTag">TONE // 日常</span>
+      </div>
+
+      <div class="core-stage">
+        <canvas id="coreCanvas"></canvas>
+        <div class="core-readout">
+          <div class="core-state" id="orbText">待机中</div>
+          <div class="core-sub" id="orbSub">READY TO ENGAGE</div>
+        </div>
+      </div>
+
+      <div class="dock">
+        <div class="level-track">
+          <span>拾音电平</span>
+          <div class="meter" title="麦克风音量"><i id="meter"></i></div>
+          <span id="dbText">0%</span>
+        </div>
+        <div class="dock-row">
+          <button id="startBtn" class="primary" type="button">启动语音核心</button>
+          <button id="stopBtn" class="danger" type="button" disabled>断开连接</button>
+          <select id="voice" title="切换音色（重连生效）" aria-label="切换音色">
+            <option value="">默认音色（vivian）</option>
+            <option value="vivian">vivian · 亲切女声</option>
+            <option value="serena">serena · 知性女声</option>
+            <option value="uncle_fu">uncle_fu · 沉稳男声</option>
+            <option value="dylan">dylan · 北京话</option>
+            <option value="eric">eric · 四川话</option>
+          </select>
+          <button id="newSessionBtn" class="ghost" type="button">新会话</button>
+        </div>
+        <div class="hint" id="hint">输入密码后直接点「启动语音核心」自动登录开麦；播报中途随时开口即可打断。</div>
+      </div>
+    </section>
+
+    <section class="comms-panel">
+      <div class="comms-head">
+        <div class="comms-title">实时通信终端</div>
+        <div class="comms-meta" id="sessionLabel">SESSION // 未建立</div>
+      </div>
+      <div class="log" id="log" aria-label="对话记录">
+        <div class="empty-tip" id="emptyTip">
+          全息核心就绪<br />
+          点击左侧「启动语音核心」开始实时对话
+        </div>
+      </div>
+      <div class="comms-foot">
+        <span id="footStatus">全双工语音打断已就绪</span>
+        <span id="footClock">--:--:--</span>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- 高级设置抽屉 -->
+<div id="settingsDrawer" class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="高级设置">
+  <div class="drawer">
+    <div class="drawer-head">
+      <h2>高级连接参数</h2>
+      <button id="closeSettingsBtn" class="ghost" type="button">关闭</button>
+    </div>
+    <label>访问令牌（登录后自动填入）
+      <input id="token" type="password" autocomplete="off" placeholder="留空则通过顶部账号密码登录" />
+    </label>
+    <label>指定业务助手（可选，留空走默认小锦语音人设）
+      <input id="agent" placeholder="例如：生产助手" />
+    </label>
+    <label>会话编号（留空则自动新建）
+      <input id="session" placeholder="留空自动新建" />
+    </label>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const ui = {
+  orbText: $("orbText"), orbSub: $("orbSub"),
+  coreModeTag: $("coreModeTag"), coreEmotionTag: $("coreEmotionTag"),
+  hint: $("hint"), log: $("log"), emptyTip: $("emptyTip"),
+  meter: $("meter"), dbText: $("dbText"),
+  start: $("startBtn"), stop: $("stopBtn"), login: $("loginBtn"),
+  newSession: $("newSessionBtn"), badge: $("authBadge"),
+  authBar: $("authBar"), switchAcc: $("switchAccountBtn"),
+  healthChip: $("healthChip"), sysSubtitle: $("sysSubtitle"),
+  sessionLabel: $("sessionLabel"), footStatus: $("footStatus"), footClock: $("footClock"),
+  drawer: $("settingsDrawer"), settingsBtn: $("settingsBtn"), closeSettingsBtn: $("closeSettingsBtn"),
+};
+
+const STATE_INFO = {
+  idle:       { zh: "待机中", en: "STANDBY",     tag: "MODE // STANDBY" },
+  connecting: { zh: "链路握手中", en: "CONNECTING", tag: "MODE // HANDSHAKE" },
+  listening:  { zh: "聆听中", en: "LISTENING",   tag: "MODE // VAD ACTIVE" },
+  thinking:   { zh: "运算推理中", en: "PROCESSING", tag: "MODE // NEURAL COMPUTE" },
+  speaking:   { zh: "全息播报中", en: "TRANSMITTING", tag: "MODE // VOICE STREAM" },
+};
+const EMOTION_THEME = { "开心": "happy", "抱歉": "sorry", "认真": "serious", "日常": "speaking" };
+const THEME_PALETTE = {
+  idle:      { r: 56,  g: 189, b: 248, r2: 96,  g2: 165, b2: 250 },
+  listening: { r: 34,  g: 211, b: 238, r2: 52,  g2: 211, b2: 153 },
+  thinking:  { r: 251, g: 191, b: 36,  r2: 249, g2: 115, b2: 22  },
+  speaking:  { r: 56,  g: 189, b: 248, r2: 129, g2: 140, b2: 248 },
+  happy:     { r: 52,  g: 211, b: 153, r2: 34,  g2: 211, b2: 238 },
+  sorry:     { r: 167, g: 139, b: 250, r2: 96,  g2: 165, b2: 250 },
+  serious:   { r: 245, g: 158, b: 11,  r2: 56,  g2: 189, b2: 248 },
+};
+
+// 初始化本地缓存并自动清理历史模拟测试残留
+$("account").value = localStorage.getItem("voice_account") || "admin";
+$("agent").value = localStorage.getItem("voice_agent") || "";
+$("voice").value = localStorage.getItem("voice_speaker") || "";
+$("voice").addEventListener("change", () => localStorage.setItem("voice_speaker", $("voice").value));
+const savedSession = localStorage.getItem("voice_session") || "";
+if (savedSession === "mock-session") {
+  localStorage.removeItem("voice_session");
+} else {
+  $("session").value = savedSession;
+}
+$("token").value = sessionStorage.getItem("voice_token") || new URLSearchParams(location.search).get("token") || "";
+
+let ws = null, micStream = null, captureCtx = null, playCtx = null, workletNode = null, outAnalyser = null, outFreqData = null;
+let playHead = 0, playingSources = new Set(), botBubble = null, state = "idle", currentEmotion = "日常";
+let micEnergy = 0, outEnergy = 0, shockwaves = [];
+
+// 时钟与服务探活
+function tickClock() {
+  const d = new Date();
+  ui.footClock.textContent = d.toTimeString().slice(0, 8);
+}
+tickClock();
+setInterval(tickClock, 1000);
+
+async function checkHealth() {
+  try {
+    const r = await fetch("/health");
+    const h = await r.json();
+    if (h.ok) {
+      ui.healthChip.className = "chip ok";
+      ui.healthChip.innerHTML = `<i></i>核心在线 · ${h.tts_voice || "就绪"}`;
+      ui.sysSubtitle.textContent = `ASR:${(h.asr_engine || "").toUpperCase()} // TTS:${(h.tts_mode || h.tts_engine || "").toUpperCase()} // 24KHZ`;
+    }
+  } catch (_) {
+    ui.healthChip.className = "chip";
+    ui.healthChip.innerHTML = "<i></i>等待后端响应";
+  }
+}
+checkHealth();
+
+function refreshAuthUI() {
+  const hasToken = !!$("token").value.trim();
+  const acc = $("account").value.trim();
+  ui.authBar.classList.toggle("logged-in", hasToken);
+  ui.switchAcc.style.display = hasToken ? "" : "none";
+  ui.badge.className = hasToken ? "chip ok" : "chip";
+  ui.badge.innerHTML = hasToken ? `<i></i>已认证 · ${acc || "用户"}` : "<i></i>未认证";
+}
+refreshAuthUI();
+$("token").addEventListener("input", refreshAuthUI);
+ui.switchAcc.onclick = () => {
+  $("token").value = "";
+  sessionStorage.removeItem("voice_token");
+  refreshAuthUI();
+  $("password").focus();
+};
+
+ui.settingsBtn.onclick = () => ui.drawer.classList.add("open");
+ui.closeSettingsBtn.onclick = () => ui.drawer.classList.remove("open");
+ui.drawer.onclick = (e) => { if (e.target === ui.drawer) ui.drawer.classList.remove("open"); };
+
+function currentThemeKey() {
+  if (state === "speaking") return EMOTION_THEME[currentEmotion] || "speaking";
+  if (state === "connecting") return "thinking";
+  return state;
+}
+
+function setState(s) {
+  state = s;
+  const info = STATE_INFO[s] || STATE_INFO.idle;
+  const theme = currentThemeKey();
+  document.body.dataset.theme = theme;
+  ui.orbText.textContent = (s === "speaking" && currentEmotion && currentEmotion !== "日常")
+    ? `${info.zh} · ${currentEmotion}`
+    : info.zh;
+  ui.orbSub.textContent = info.en;
+  ui.coreModeTag.textContent = info.tag;
+  ui.coreEmotionTag.textContent = `TONE // ${currentEmotion || "日常"}`;
+}
+setState("idle");
+
+function clearEmptyTip() {
+  if (ui.emptyTip && ui.emptyTip.parentNode) ui.emptyTip.remove();
+}
+function addMsg(cls, text) {
+  clearEmptyTip();
+  const el = document.createElement("div");
+  el.className = cls;
+  el.textContent = text;
+  ui.log.appendChild(el);
+  ui.log.scrollTop = ui.log.scrollHeight;
+  return el;
+}
+function addEvent(text, isErr = false) {
+  addMsg("event" + (isErr ? " err" : ""), text);
+  ui.footStatus.textContent = text;
+}
+function triggerShockwave() {
+  shockwaves.push({ radius: 0.22, alpha: 0.95 });
+}
+
+// ---------------- 正式登录（转发本地后端 /Auth/Login） ----------------
+async function doLogin() {
+  const account = $("account").value.trim();
+  const password = $("password").value;
+  if (!account || !password) {
+    addEvent("请先在右上角输入账号和密码", true);
+    $("password").focus();
+    return "";
+  }
+  ui.login.disabled = true;
+  try {
+    const resp = await fetch("/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ account, password }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.token) {
+      addEvent("认证失败：" + (data.detail || "账号或密码错误"), true);
+      return "";
+    }
+    $("token").value = data.token;
+    sessionStorage.setItem("voice_token", data.token);
+    localStorage.setItem("voice_account", account);
+    refreshAuthUI();
+    addEvent("身份认证通过（" + account + "）");
+    return data.token;
+  } catch (e) {
+    addEvent("登录请求异常：" + e.message, true);
+    return "";
+  } finally {
+    ui.login.disabled = false;
+  }
+}
+
+// ---------------- 音频采集：AudioWorklet 下采样 16kHz PCM ----------------
+const WORKLET_SRC = `
+class PcmCapture extends AudioWorkletProcessor {
+  constructor() { super(); this.ratio = sampleRate / 16000; this.acc = []; this.pos = 0; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    let sum = 0;
+    for (let i = 0; i < ch.length; i++) sum += ch[i] * ch[i];
+    while (this.pos < ch.length) { this.acc.push(ch[Math.floor(this.pos)]); this.pos += this.ratio; }
+    this.pos -= ch.length;
+    if (this.acc.length >= 320) {
+      const out = new Int16Array(this.acc.length);
+      for (let i = 0; i < this.acc.length; i++) {
+        const v = Math.max(-1, Math.min(1, this.acc[i]));
+        out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+      }
+      this.port.postMessage({ pcm: out.buffer, level: Math.sqrt(sum / ch.length) }, [out.buffer]);
+      this.acc = [];
+    }
+    return true;
+  }
+}
+registerProcessor("pcm-capture", PcmCapture);`;
+
+async function startCapture() {
+  micStream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+  });
+  captureCtx = new AudioContext();
+  const url = URL.createObjectURL(new Blob([WORKLET_SRC], { type: "application/javascript" }));
+  await captureCtx.audioWorklet.addModule(url);
+  const src = captureCtx.createMediaStreamSource(micStream);
+  workletNode = new AudioWorkletNode(captureCtx, "pcm-capture");
+  workletNode.port.onmessage = (e) => {
+    const lvl = Math.min(1, e.data.level * 4.2);
+    micEnergy = micEnergy * 0.68 + lvl * 0.32;
+    const pct = Math.round(micEnergy * 100);
+    ui.meter.style.width = pct + "%";
+    ui.dbText.textContent = pct + "%";
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(e.data.pcm);
+  };
+  src.connect(workletNode);
+}
+
+// ---------------- 音频播放 + 实时频谱分析驱动粒子 ----------------
+function initPlayCtx(sampleRate) {
+  playCtx = new AudioContext({ sampleRate });
+  outAnalyser = playCtx.createAnalyser();
+  outAnalyser.fftSize = 128;
+  outAnalyser.smoothingTimeConstant = 0.72;
+  outAnalyser.connect(playCtx.destination);
+  outFreqData = new Uint8Array(outAnalyser.frequencyBinCount);
+}
+
+function playPcm(buf) {
+  const pcm = new Int16Array(buf);
+  if (!pcm.length || !playCtx) return;
+  const audioBuf = playCtx.createBuffer(1, pcm.length, playCtx.sampleRate);
+  const ch = audioBuf.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const node = playCtx.createBufferSource();
+  node.buffer = audioBuf;
+  node.connect(outAnalyser || playCtx.destination);
+  const now = playCtx.currentTime;
+  if (playHead < now + 0.02) playHead = now + 0.02;
+  node.start(playHead);
+  playHead += audioBuf.duration;
+  playingSources.add(node);
+  node.onended = () => {
+    playingSources.delete(node);
+    if (!playingSources.size && state === "speaking") setState("listening");
+  };
+  if (state !== "speaking") setState("speaking");
+}
+
+function flushPlayback() {
+  for (const n of playingSources) { try { n.stop(); } catch (_) {} }
+  playingSources.clear();
+  playHead = 0;
+}
+
+// ---------------- 服务端消息处理 ----------------
+function onJson(msg) {
+  switch (msg.type) {
+    case "ready":
+      initPlayCtx(msg.sample_rate);
+      $("session").value = msg.session_id;
+      localStorage.setItem("voice_session", msg.session_id);
+      ui.sessionLabel.textContent = `SESSION // ${msg.session_id}`;
+      addEvent("全息链路已建立，直接说话即可");
+      triggerShockwave();
+      setState("listening");
+      break;
+    case "user_text":
+      addMsg("msg user", msg.text);
+      botBubble = null;
+      currentEmotion = "日常";
+      setState("thinking");
+      break;
+    case "assistant_delta":
+      if (!botBubble) botBubble = addMsg("msg bot", "");
+      botBubble.textContent += msg.text;
+      ui.log.scrollTop = ui.log.scrollHeight;
+      break;
+    case "assistant_done":
+      botBubble = null;
+      break;
+    case "emotion":
+      currentEmotion = msg.emotion || "日常";
+      ui.coreEmotionTag.textContent = `TONE // ${currentEmotion}`;
+      if (state === "speaking") setState("speaking");
+      break;
+    case "tool":
+      addEvent((msg.phase === "start" ? "调用模块：" : (msg.is_error ? "模块异常：" : "模块完成：")) + msg.tool_name, !!msg.is_error);
+      break;
+    case "status":
+      if (msg.message) addEvent(msg.message);
+      break;
+    case "interrupt":
+      flushPlayback();
+      triggerShockwave();
+      if (botBubble) botBubble.classList.add("interrupted");
+      botBubble = null;
+      setState("listening");
+      break;
+    case "interrupted":
+      break;
+    case "permission_request":
+      showPermission(msg);
+      break;
+    case "error":
+      addEvent("错误：" + msg.message, true);
+      break;
+  }
+}
+
+function showPermission(msg) {
+  clearEmptyTip();
+  const box = document.createElement("div");
+  box.className = "perm";
+  box.innerHTML = `<div class="perm-title">安全指令确认：<span></span></div>
+    <div style="font-size:12px;color:#fde68a;opacity:.85" class="perm-reason"></div>
+    <div class="dock-row" style="justify-content:flex-start">
+      <button data-ok="1" type="button">授权执行</button>
+      <button class="ghost" data-ok="0" type="button">拒绝</button>
+    </div>`;
+  box.querySelector("span").textContent = msg.tool_name;
+  box.querySelector(".perm-reason").textContent = msg.reason || "";
+  box.querySelectorAll("button").forEach((b) => {
+    b.onclick = () => {
+      ws && ws.send(JSON.stringify({ type: "approve", request_id: msg.request_id, approved: b.dataset.ok === "1" }));
+      box.querySelectorAll("button").forEach((x) => { x.disabled = true; });
+      addEvent(b.dataset.ok === "1" ? "已授权执行" : "已拒绝操作");
+    };
+  });
+  ui.log.appendChild(box);
+  ui.log.scrollTop = ui.log.scrollHeight;
+}
+
+// ---------------- 连接控制 ----------------
+async function start() {
+  let token = $("token").value.trim();
+  if (!token) {
+    token = await doLogin();
+    if (!token) return;
+  }
+  sessionStorage.setItem("voice_token", token);
+  localStorage.setItem("voice_agent", $("agent").value.trim());
+  ui.start.disabled = true;
+  setState("connecting");
+  try {
+    await startCapture();
+  } catch (e) {
+    addEvent("无法开启麦克风：" + e.message + "（需 localhost 或 HTTPS）", true);
+    ui.start.disabled = false;
+    setState("idle");
+    return;
+  }
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/voice/ws`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => ws.send(JSON.stringify({
+    type: "start",
+    token,
+    agent_name: $("agent").value.trim() || null,
+    session_id: $("session").value.trim() || null,
+    voice: $("voice").value || null,
+  }));
+  ws.onmessage = (e) => {
+    if (typeof e.data === "string") { try { onJson(JSON.parse(e.data)); } catch (_) {} }
+    else if (playCtx) playPcm(e.data);
+  };
+  ws.onclose = () => { addEvent("语音链路已断开"); stop(); };
+  ws.onerror = () => addEvent("通信链路异常", true);
+  ui.stop.disabled = false;
+}
+
+function stop() {
+  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  flushPlayback();
+  if (workletNode) { workletNode.disconnect(); workletNode = null; }
+  if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
+  if (captureCtx) { captureCtx.close(); captureCtx = null; }
+  if (playCtx) { playCtx.close(); playCtx = null; outAnalyser = null; outFreqData = null; }
+  micEnergy = 0; outEnergy = 0;
+  ui.meter.style.width = "0"; ui.dbText.textContent = "0%";
+  ui.start.disabled = false; ui.stop.disabled = true;
+  setState("idle");
+}
+
+ui.login.onclick = doLogin;
+ui.start.onclick = start;
+ui.stop.onclick = stop;
+ui.newSession.onclick = () => {
+  $("session").value = "";
+  localStorage.removeItem("voice_session");
+  ui.sessionLabel.textContent = "SESSION // 新会话";
+  ui.log.innerHTML = "";
+  addEvent("会话已重置，下次启动将开启全新上下文");
+};
+$("password").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); start(); }
+});
+
+// =========================================================================
+// 全息背景星尘网络 + 3D 贾维斯全息粒子球与雷达 HUD 渲染引擎（纯原生 60fps）
+// =========================================================================
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const bgCanvas = $("bgCanvas");
+const bgCtx = bgCanvas.getContext("2d");
+const coreCanvas = $("coreCanvas");
+const coreCtx = coreCanvas.getContext("2d");
+
+let bgW = 0, bgH = 0, coreW = 0, coreH = 0;
+const ambientStars = Array.from({ length: 68 }, () => ({
+  x: Math.random(), y: Math.random(),
+  vx: (Math.random() - 0.5) * 0.00025,
+  vy: (Math.random() - 0.5) * 0.00025,
+  size: 0.8 + Math.random() * 1.6,
+}));
+
+// 黄金螺旋 3D 球面粒子（260 个）
+const SPHERE_COUNT = 260;
+const spherePts = [];
+const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+for (let i = 0; i < SPHERE_COUNT; i++) {
+  const y = 1 - (i / (SPHERE_COUNT - 1)) * 2;
+  const r = Math.sqrt(Math.max(0, 1 - y * y));
+  const theta = goldenAngle * i;
+  spherePts.push({
+    x: Math.cos(theta) * r,
+    y,
+    z: Math.sin(theta) * r,
+    phase: Math.random() * Math.PI * 2,
+    size: 1.1 + (i % 4) * 0.45,
+  });
+}
+
+// 平滑插值色彩，状态切换时全息球丝滑变色
+const curColor = { r: 56, g: 189, b: 248, r2: 96, g2: 165, b2: 250 };
+
+function resizeCanvases() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  bgW = window.innerWidth; bgH = window.innerHeight;
+  bgCanvas.width = Math.floor(bgW * dpr); bgCanvas.height = Math.floor(bgH * dpr);
+  bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const rect = coreCanvas.parentElement.getBoundingClientRect();
+  coreW = Math.max(260, rect.width); coreH = Math.max(260, rect.height);
+  coreCanvas.width = Math.floor(coreW * dpr); coreCanvas.height = Math.floor(coreH * dpr);
+  coreCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+resizeCanvases();
+window.addEventListener("resize", resizeCanvases);
+
+function lerpColor(target) {
+  const k = 0.08;
+  curColor.r += (target.r - curColor.r) * k;
+  curColor.g += (target.g - curColor.g) * k;
+  curColor.b += (target.b - curColor.b) * k;
+  curColor.r2 += (target.r2 - curColor.r2) * k;
+  curColor.g2 += (target.g2 - curColor.g2) * k;
+  curColor.b2 += (target.b2 - curColor.b2) * k;
+}
+
+function rgba(c, a) { return `rgba(${Math.round(c.r)},${Math.round(c.g)},${Math.round(c.b)},${a})`; }
+function rgba2(c, a) { return `rgba(${Math.round(c.r2)},${Math.round(c.g2)},${Math.round(c.b2)},${a})`; }
+
+let tAnim = 0;
+function render(now) {
+  requestAnimationFrame(render);
+  const dt = reducedMotion ? 0.004 : 0.016;
+  const speedMul = state === "thinking" ? 2.6 : (state === "speaking" ? 1.85 : (state === "listening" ? 1.25 : 0.7));
+  tAnim += dt * speedMul;
+
+  const targetPalette = THEME_PALETTE[currentThemeKey()] || THEME_PALETTE.idle;
+  lerpColor(targetPalette);
+
+  // 采样机器人实时播报频谱
+  let bins = null;
+  if (outAnalyser && outFreqData && state === "speaking") {
+    outAnalyser.getByteFrequencyData(outFreqData);
+    bins = outFreqData;
+    let sum = 0;
+    for (let i = 0; i < 32; i++) sum += outFreqData[i];
+    outEnergy = outEnergy * 0.55 + (sum / (32 * 255)) * 0.45;
+  } else {
+    outEnergy *= 0.85;
+  }
+
+  const activeEnergy = state === "speaking" ? Math.max(outEnergy * 1.4, 0.14)
+    : (state === "listening" ? micEnergy
+    : (state === "thinking" ? 0.35 + Math.sin(tAnim * 4) * 0.15 : 0.06));
+
+  // ---------- 1. 绘制背景微尘星图 ----------
+  bgCtx.clearRect(0, 0, bgW, bgH);
+  for (let i = 0; i < ambientStars.length; i++) {
+    const p = ambientStars[i];
+    if (!reducedMotion) {
+      p.x = (p.x + p.vx + 1) % 1;
+      p.y = (p.y + p.vy + 1) % 1;
+    }
+    const px = p.x * bgW, py = p.y * bgH;
+    bgCtx.fillStyle = rgba(curColor, 0.32);
+    bgCtx.beginPath();
+    bgCtx.arc(px, py, p.size, 0, Math.PI * 2);
+    bgCtx.fill();
+
+    for (let j = i + 1; j < ambientStars.length; j++) {
+      const q = ambientStars[j];
+      const dx = (p.x - q.x) * bgW, dy = (p.y - q.y) * bgH;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 130) {
+        bgCtx.strokeStyle = rgba(curColor, (1 - dist / 130) * 0.11);
+        bgCtx.lineWidth = 0.8;
+        bgCtx.beginPath();
+        bgCtx.moveTo(px, py);
+        bgCtx.lineTo(q.x * bgW, q.y * bgH);
+        bgCtx.stroke();
+      }
+    }
+  }
+
+  // ---------- 2. 绘制中央贾维斯全息粒子核心 ----------
+  coreCtx.clearRect(0, 0, coreW, coreH);
+  const cx = coreW / 2, cy = coreH / 2;
+  const baseR = Math.min(coreW, coreH) * 0.30;
+
+  // 核心深层辉光
+  const glow = coreCtx.createRadialGradient(cx, cy, baseR * 0.12, cx, cy, baseR * 1.65);
+  glow.addColorStop(0, rgba(curColor, 0.24 + activeEnergy * 0.22));
+  glow.addColorStop(0.5, rgba2(curColor, 0.08 + activeEnergy * 0.08));
+  glow.addColorStop(1, "rgba(0,0,0,0)");
+  coreCtx.fillStyle = glow;
+  coreCtx.beginPath();
+  coreCtx.arc(cx, cy, baseR * 1.65, 0, Math.PI * 2);
+  coreCtx.fill();
+
+  // 外层科技刻度盘与正反旋转弧环
+  coreCtx.save();
+  coreCtx.translate(cx, cy);
+
+  // 轨道 1：60 格精密刻度环
+  const tickR = baseR * 1.38;
+  coreCtx.save();
+  coreCtx.rotate(tAnim * 0.16);
+  for (let i = 0; i < 60; i++) {
+    const ang = (i / 60) * Math.PI * 2;
+    const major = i % 5 === 0;
+    const r0 = tickR - (major ? 8 : 4);
+    coreCtx.strokeStyle = rgba(curColor, major ? 0.55 : 0.2);
+    coreCtx.lineWidth = major ? 1.4 : 0.8;
+    coreCtx.beginPath();
+    coreCtx.moveTo(Math.cos(ang) * r0, Math.sin(ang) * r0);
+    coreCtx.lineTo(Math.cos(ang) * tickR, Math.sin(ang) * tickR);
+    coreCtx.stroke();
+  }
+  coreCtx.restore();
+
+  // 轨道 2：三段式电弧扫掠环（反向旋转）
+  coreCtx.save();
+  coreCtx.rotate(-tAnim * 0.42);
+  coreCtx.lineWidth = 2;
+  for (let k = 0; k < 3; k++) {
+    const start = k * (Math.PI * 2 / 3);
+    coreCtx.strokeStyle = k === 0 ? rgba(curColor, 0.78) : rgba2(curColor, 0.35);
+    coreCtx.beginPath();
+    coreCtx.arc(0, 0, baseR * 1.24, start, start + Math.PI * 0.42);
+    coreCtx.stroke();
+  }
+  coreCtx.restore();
+
+  // 轨道 3：内虚线雷达环
+  coreCtx.save();
+  coreCtx.rotate(tAnim * 0.58);
+  coreCtx.setLineDash([4, 9]);
+  coreCtx.strokeStyle = rgba(curColor, 0.32);
+  coreCtx.lineWidth = 1.2;
+  coreCtx.beginPath();
+  coreCtx.arc(0, 0, baseR * 1.12, 0, Math.PI * 2);
+  coreCtx.stroke();
+  coreCtx.setLineDash([]);
+  coreCtx.restore();
+
+  // 实时 64 根环形音频频谱条
+  const barCount = 64;
+  const specInner = baseR * 0.96;
+  for (let i = 0; i < barCount; i++) {
+    const ang = (i / barCount) * Math.PI * 2 - Math.PI / 2;
+    let mag = 0.06;
+    if (bins) {
+      const idx = Math.floor((i % 32));
+      mag = Math.max(0.06, bins[idx] / 255);
+    } else if (state === "listening") {
+      const wave = 0.5 + 0.5 * Math.sin(tAnim * 7 + i * 0.45);
+      mag = 0.06 + micEnergy * (0.35 + wave * 0.65);
+    } else if (state === "thinking") {
+      const sweep = Math.pow(0.5 + 0.5 * Math.sin(ang * 3 - tAnim * 6), 3);
+      mag = 0.08 + sweep * 0.55;
+    } else {
+      mag = 0.05 + 0.04 * Math.sin(tAnim * 2.2 + i * 0.3);
+    }
+    const barLen = mag * baseR * 0.34;
+    coreCtx.strokeStyle = i % 2 === 0 ? rgba(curColor, 0.35 + mag * 0.6) : rgba2(curColor, 0.25 + mag * 0.55);
+    coreCtx.lineWidth = 2;
+    coreCtx.beginPath();
+    coreCtx.moveTo(Math.cos(ang) * specInner, Math.sin(ang) * specInner);
+    coreCtx.lineTo(Math.cos(ang) * (specInner + barLen), Math.sin(ang) * (specInner + barLen));
+    coreCtx.stroke();
+  }
+
+  // 3D 球面粒子投影与动态脉动
+  const rotY = tAnim * 0.55;
+  const rotX = Math.sin(tAnim * 0.32) * 0.42;
+  const cosY = Math.cos(rotY), sinY = Math.sin(rotY);
+  const cosX = Math.cos(rotX), sinX = Math.sin(rotX);
+  const projected = [];
+
+  for (let i = 0; i < SPHERE_COUNT; i++) {
+    const p = spherePts[i];
+    const pulse = 1 + Math.sin(tAnim * 3.4 + p.phase) * (0.04 + activeEnergy * 0.22) + activeEnergy * 0.14;
+    const x0 = p.x * pulse, y0 = p.y * pulse, z0 = p.z * pulse;
+    const x1 = x0 * cosY - z0 * sinY;
+    const z1 = x0 * sinY + z0 * cosY;
+    const y2 = y0 * cosX - z1 * sinX;
+    const z2 = y0 * sinX + z1 * cosX;
+
+    const perspective = 2.6 / (2.6 - z2);
+    projected.push({
+      sx: x1 * baseR * 0.78 * perspective,
+      sy: y2 * baseR * 0.78 * perspective,
+      z: z2,
+      scale: perspective,
+      size: p.size,
+      alt: i % 5 === 0,
+    });
+  }
+  projected.sort((a, b) => a.z - b.z);
+
+  // 内球细微神经网络连线（仅连前景高亮点，兼顾质感与性能）
+  coreCtx.lineWidth = 0.6;
+  for (let i = projected.length - 44; i < projected.length; i++) {
+    const a = projected[i];
+    if (!a || a.z < 0.15) continue;
+    for (let j = i + 1; j < projected.length; j++) {
+      const b = projected[j];
+      const d = Math.hypot(a.sx - b.sx, a.sy - b.sy);
+      if (d < baseR * 0.28) {
+        coreCtx.strokeStyle = rgba(curColor, (1 - d / (baseR * 0.28)) * 0.22);
+        coreCtx.beginPath();
+        coreCtx.moveTo(a.sx, a.sy);
+        coreCtx.lineTo(b.sx, b.sy);
+        coreCtx.stroke();
+      }
+    }
+  }
+
+  for (let i = 0; i < projected.length; i++) {
+    const pt = projected[i];
+    const depthAlpha = Math.max(0.12, Math.min(0.98, (pt.z + 1.15) / 2.15));
+    const r = pt.size * pt.scale * (0.9 + activeEnergy * 0.35);
+    coreCtx.fillStyle = pt.alt ? rgba2(curColor, depthAlpha) : rgba(curColor, depthAlpha);
+    coreCtx.beginPath();
+    coreCtx.arc(pt.sx, pt.sy, r, 0, Math.PI * 2);
+    coreCtx.fill();
+  }
+
+  // 打断/连接瞬间的能量冲击波
+  for (let i = shockwaves.length - 1; i >= 0; i--) {
+    const sw = shockwaves[i];
+    sw.radius += 0.045;
+    sw.alpha *= 0.92;
+    coreCtx.strokeStyle = rgba(curColor, sw.alpha);
+    coreCtx.lineWidth = 2.4;
+    coreCtx.beginPath();
+    coreCtx.arc(0, 0, baseR * sw.radius * 1.8, 0, Math.PI * 2);
+    coreCtx.stroke();
+    if (sw.alpha < 0.03) shockwaves.splice(i, 1);
+  }
+
+  coreCtx.restore();
+}
+requestAnimationFrame(render);
+</script>
+</body>
+</html>

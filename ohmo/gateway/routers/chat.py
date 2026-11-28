@@ -580,6 +580,30 @@ def _prepare_user_text(body: MessageRequest, attachment_notes: str = "") -> str:
     return user_text
 
 
+_VOICE_MODE_GUIDANCE = (
+    "\n\n[语音对话模式 · 最高优先级输出规则]（仅本条消息生效）\n"
+    "用户正在通过语音与你实时对话，你输出的文字会被直接朗读，屏幕上看不到排版。必须遵守：\n"
+    "1. 角色与口吻：若本会话未指定特定专业角色，你就是华数锦明的智能语音搭档“小锦”，能陪聊、查企业知识库、调各业务专家、查天气办事务；不要自称“软件工程或写代码助手”。若已指定具体专家角色，保留该专家职责并改用自然口语沟通。\n"
+    "2. 情绪标签：每轮回答最开头先输出一个情绪标签，只能从 [日常]、[开心]、[抱歉]、[认真] 中选一个（只放在整条回复最开头，不要出现在句中，也不要解释标签）：\n"
+    "   - [日常]：平时聊天、轻松回答、一般询问；\n"
+    "   - [开心]：打招呼、好消息、称赞或轻松互动；\n"
+    "   - [抱歉]：查不到、网络卡顿、操作失败、致歉或安抚；\n"
+    "   - [认真]：汇报数据指标、设备排查步骤、安全提醒、写入前确认。\n"
+    "3. 像真人同事当面说话：多用自然口语，可适度带“嗯、哎呀、行、你看啊、没问题”等自然接话，严禁客服腔、说明书腔和报错术语（把“SSL/API 超时”说成“网有点卡，刚刚没查到”）。\n"
+    "4. 简短精炼：总长度不超过 120 个汉字，最多 3 句话；先说结论，用户追问再展开。\n"
+    "5. 严禁出现任何 Markdown 或排版符号：不要用 #、*、|、-、—、```、表格、编号列表、链接、表情。\n"
+    "   需要列举时用“第一……第二……”或顿号连成自然口语，最多列三项，其余说“其他的我也可以接着说”。\n"
+    "6. 需要写入、提交或修改业务数据时，先用一句话复述要点并问“确认吗？”。\n"
+    "7. 识别文本可能有同音错字，结合上下文理解；关键信息不确定时简短反问。\n"
+    "8. 不要说“根据知识库”“以下是”之类开场白；速度优先，知识库最多检索一次，查不到或不相关就简短直说，不要反复重试。"
+)
+
+
+def _voice_mode_note(body: MessageRequest) -> str:
+    """语音模式下追加口语化输出约束，仅作用于系统提示词，不写入用户文本。"""
+    return _VOICE_MODE_GUIDANCE if getattr(body, "voice_mode", False) else ""
+
+
 def _kb_preference_note(body: MessageRequest) -> str:
     """Render the client's per-message KB preference as a system-prompt suffix.
 
@@ -1648,7 +1672,7 @@ async def send_message(
                 )
                 + team_roster_suffix
                 + _FILE_LINK_GUIDANCE
-                + _kb_preference_note(body)
+                + _kb_preference_note(body) + _voice_mode_note(body)
             )
 
             budget_error = _input_budget_error(
@@ -1677,7 +1701,7 @@ async def send_message(
                             latest_user_prompt=user_text,
                         )
                         + _FILE_LINK_GUIDANCE
-                        + _kb_preference_note(body)
+                        + _kb_preference_note(body) + _voice_mode_note(body)
                     )
                     budget_error = _input_budget_error(
                         user_text=user_text,
@@ -2198,7 +2222,7 @@ async def send_message_sync(
             settings,
             cwd=effective_cwd,
             latest_user_prompt=user_text,
-        ) + _kb_preference_note(body)
+        ) + _kb_preference_note(body) + _voice_mode_note(body)
 
         budget_error = _input_budget_error(
             user_text=user_text,
@@ -2223,7 +2247,7 @@ async def send_message_sync(
                     settings,
                     cwd=effective_cwd,
                     latest_user_prompt=user_text,
-                ) + _kb_preference_note(body)
+                ) + _kb_preference_note(body) + _voice_mode_note(body)
                 budget_error = _input_budget_error(
                     user_text=user_text,
                     system_prompt=system_prompt,

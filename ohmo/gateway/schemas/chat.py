@@ -43,6 +43,8 @@ class MessageRequest(BaseModel):
     response_format: Literal["text", "json"] = "text"
     persist_mode: Literal["session", "log", "none"] | None = None
     kb: KbPreference | None = None
+    # 语音对话模式：为本轮追加口语化输出约束（短句、不用 Markdown），不写入会话历史
+    voice_mode: bool = False
 
 
 class PermissionRequestInfo(BaseModel):
