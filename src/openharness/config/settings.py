@@ -570,7 +570,7 @@ class InternalApiSettings(BaseModel):
     dingtalk_token: str = ""
 
 
-DEFAULT_KB146_BASE_URL = "http://58.216.139.134:27517"
+DEFAULT_KB146_BASE_URL = "http://192.168.6.146:27517"
 DEFAULT_KB146_NAMESPACES: dict[str, str] = {
     "official_kb": "正式企业知识库 (official_kb)",
 }
