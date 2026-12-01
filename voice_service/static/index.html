@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>小明 · 神经工作台</title>
+<title>小明 · 语音工作台</title>
 <style>
   :root {
     --bg-0: #090a0d;
@@ -229,7 +229,7 @@
     padding-top: 2px;
   }
   .nar-live-box {
-    margin-top: 6px;
+    margin-top: 0;
     padding: 12px 14px;
     border-radius: 14px;
     background: rgba(20, 22, 28, 0.68);
@@ -765,13 +765,13 @@
   <div class="brand">
     <span class="brand-icon"><i></i></span>
     <div>
-      <div class="brand-title">小明 · 神经工作台</div>
-      <div class="brand-sub" id="sysSubtitle">全双工生物神经网络视图 · 贰肆千赫声学核心</div>
+      <div class="brand-title">小明 · 语音工作台</div>
+      <div class="brand-sub" id="sysSubtitle">全双工实时语音交互 · 贰肆千赫声学核心</div>
     </div>
   </div>
 
   <div class="seg-pill" role="group" aria-label="视图切换">
-    <button class="seg-btn active" data-view="network" type="button">神经网络视图</button>
+    <button class="seg-btn active" data-view="network" type="button">全局总览视图</button>
     <button class="seg-btn" data-view="terminal" type="button">对话与遥测终端</button>
   </div>
 
@@ -791,38 +791,33 @@
   </div>
 </header>
 
-<!-- 左侧无边框极简叙事与实时流式字幕区 -->
+<!-- 左侧实时流式字幕与业务图表区 -->
 <section class="narrative-panel" aria-live="polite">
-  <div class="nar-eyebrow">全双工神经语音链路</div>
-  <h1 class="nar-headline">从声纹感知到知识调度，一圈闭环</h1>
-  <div class="nar-flow">拾音 → 识别 → 脑核推理 → 子脑协同 → 情绪播报 → 随时打断</div>
-  <div class="nar-stats" id="narStats">6 个神经子脑 · 134 工业热词 · 24 千赫声学流 · 帧率 60 帧</div>
-
   <div class="nar-live-box">
-    <div class="nar-user" id="subUser">生物神经主脑待命中 · 支持随时开口自然插话</div>
-    <div class="nar-bot muted" id="subBot">点击下方「启动语音」唤醒主脑，或直接点击任意水母子脑发起测试提问 →</div>
+    <div class="nar-user" id="subUser">语音中枢待命中 · 支持随时开口自然插话</div>
+    <div class="nar-bot muted" id="subBot">点击下方「启动语音」唤醒中枢，或直接点击任意业务模块发起提问 →</div>
   </div>
   <div id="narChartBox" class="nar-chart-box" style="display:none"></div>
 </section>
 
-<!-- 中央主脑正下方标识 -->
+<!-- 中央中枢正下方标识 -->
 <div class="center-caption">
-  <div class="center-title">小明神经中枢</div>
+  <div class="center-title">小明中枢</div>
   <div class="center-state" id="orbText">待命就绪 · 情绪 日常</div>
 </div>
 
-<!-- 六只水母子脑挂载的暗黑磨砂玻璃卡片层 -->
+<!-- 六大业务模块挂载的暗黑磨砂玻璃卡片层 -->
 <div id="podCardsLayer"></div>
 
 <!-- 右下角模块与链路延迟图例卡 -->
 <aside class="legend-card">
-  <div class="legend-head">神经链路 · 实时遥测</div>
+  <div class="legend-head">语音链路 · 实时遥测</div>
   <div class="legend-row">
     <span class="legend-left"><i class="legend-dot" style="background:#6ee7b7"></i>声学识别耗时</span>
     <span class="legend-val" id="valAsr">-- 毫秒</span>
   </div>
   <div class="legend-row">
-    <span class="legend-left"><i class="legend-dot" style="background:#fbbf24"></i>脑核推理首字</span>
+    <span class="legend-left"><i class="legend-dot" style="background:#fbbf24"></i>中枢推理首字</span>
     <span class="legend-val" id="valLlm">-- 毫秒</span>
   </div>
   <div class="legend-row">
@@ -861,7 +856,7 @@
     </div>
   </div>
   <div class="log" id="log">
-    <div class="event" id="emptyTip">唤醒主脑后，语音识别字幕与子脑调度记录将在此实时归档</div>
+    <div class="event" id="emptyTip">唤醒中枢后，语音识别字幕与模块调度记录将在此实时归档</div>
   </div>
   <div class="term-foot">
     <span id="footStatus">支持声控口头确认与随时插话打断</span>
@@ -1017,11 +1012,11 @@ const NEURAL_PODS = [
 
 const STATE_LABELS = {
   idle: "待命就绪",
-  connecting: "神经链路握手中",
+  connecting: "语音链路连接中",
   listening: "声纹监听中",
   capturing: "人声锁定 · 采集中",
-  thinking: "主脑突触推理中",
-  speaking: "全息语音播报中",
+  thinking: "中枢推理处理中",
+  speaking: "实时语音播报中",
 };
 
 const CORE_PALETTES = {
@@ -1183,7 +1178,7 @@ async function checkHealth() {
     const h = await r.json();
     if (h.ok) {
       ui.healthChip.className = "pill-tag ok";
-      ui.healthChip.innerHTML = "<i></i>主脑在线 · 双擎就绪";
+      ui.healthChip.innerHTML = "<i></i>中枢在线 · 双擎就绪";
     }
   } catch (_) {
     ui.healthChip.className = "pill-tag";
@@ -1628,7 +1623,7 @@ function onJson(msg) {
       localStorage.setItem("voice_session", msg.session_id);
       localStorage.setItem("voice_session_agent", msg.agent_name || $("agent").value.trim() || "小明");
       ui.sessionLabel.textContent = `数字员工 · ${msg.agent_name || "小明"} // ${msg.session_id}`;
-      addEvent("生物神经链路已接通，直接说话或点选子脑提问");
+      addEvent("语音链路已接通，直接说话或点选业务模块提问");
       ui.subUser.textContent = "声纹监听已激活 · 随时开口对话或自然打断";
       setSubBot("我在听，需要查知识库、问天气还是调取现场数据都可以直接说。", true);
       bootProgress = 0.05;
@@ -1644,7 +1639,7 @@ function onJson(msg) {
     case "vad":
       vadSpeaking = !!msg.speaking;
       if (state === "listening") setState("listening");
-      if (vadSpeaking) ui.subUser.textContent = "正在捕获声纹电脉冲…";
+      if (vadSpeaking) ui.subUser.textContent = "正在接收语音输入…";
       break;
 
     case "telemetry":
@@ -1658,7 +1653,7 @@ function onJson(msg) {
       clearNarChart();
       addMsg("msg user", msg.text);
       ui.subUser.textContent = `「${msg.text}」`;
-      setSubBot("主脑正在解析意图并调度子脑神经域…", true);
+      setSubBot("中枢正在解析意图并调度业务模块…", true);
       botBubble = null;
       emotionTimeline.length = 0;
       applyEmotionNow("日常");
@@ -1700,11 +1695,11 @@ function onJson(msg) {
     case "tool":
       if (msg.phase === "start") {
         setActivePod(mapToolToPodKey(msg.category));
-        addEvent(`激活子脑：${msg.label || msg.tool_name}`);
+        addEvent(`调度模块：${msg.label || msg.tool_name}`);
       } else {
         setTimeout(() => setActivePod(""), 1400);
         const cost = msg.elapsed_ms ? `（${msg.elapsed_ms} 毫秒）` : "";
-        addEvent(`${msg.is_error ? "子脑异常" : "子脑完成"}：${msg.label || msg.tool_name}${cost}`, !!msg.is_error);
+        addEvent(`${msg.is_error ? "模块异常" : "模块完成"}：${msg.label || msg.tool_name}${cost}`, !!msg.is_error);
       }
       break;
 
@@ -2093,8 +2088,6 @@ function render(now) {
 
   fpsAcc += rawDt; fpsCnt++;
   if (now - fpsStamp >= 700) {
-    const fps = Math.round(fpsCnt / Math.max(0.001, fpsAcc));
-    ui.narStats.textContent = `6 个神经子脑 · 134 工业热词 · 24 千赫声学流 · 帧率 ${fps} 帧`;
     fpsAcc = 0; fpsCnt = 0; fpsStamp = now;
   }
 
