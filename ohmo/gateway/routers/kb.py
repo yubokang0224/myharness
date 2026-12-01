@@ -479,7 +479,7 @@ async def execute_kb_recall(
     if kb.resolved_jwt_secret() and not (kb.hub_username.strip() and kb.hub_password):
         has_scope_filter = bool(effective_folder_ids or effective_doc_ids)
         fetch_top_k = (
-            min(_MAX_TOP_K, max(resolved_top_k * 6, 30))
+            min(20, max(resolved_top_k * 4, 20))
             if has_scope_filter
             else resolved_top_k
         )

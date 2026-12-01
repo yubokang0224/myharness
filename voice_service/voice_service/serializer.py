@@ -25,6 +25,13 @@ from pipecat.frames.frames import (
 )
 from pipecat.serializers.base_serializer import FrameSerializer
 
+from voice_service.hud_observer import (
+    ClientApproveFrame,
+    ManualInterruptSystemFrame,
+    SetLanguageSystemFrame,
+)
+from voice_service.i18n_voice import normalize_voice_lang
+
 
 class BrowserVoiceSerializer(FrameSerializer):
     """原始 PCM + JSON 的简单协议，前端无需引入任何 SDK。"""
@@ -61,4 +68,17 @@ class BrowserVoiceSerializer(FrameSerializer):
         except json.JSONDecodeError:
             logger.warning(f"无法解析的前端消息：{data[:100]}")
             return None
+        if isinstance(message, dict):
+            msg_type = message.get("type")
+            if msg_type == "approve":
+                return ClientApproveFrame(
+                    request_id=str(message.get("request_id") or ""),
+                    approved=bool(message.get("approved")),
+                )
+            if msg_type == "manual_interrupt":
+                return ManualInterruptSystemFrame()
+            if msg_type == "set_language":
+                return SetLanguageSystemFrame(
+                    language=normalize_voice_lang(str(message.get("language") or "zh"))
+                )
         return InputTransportMessageFrame(message=message)

@@ -24,6 +24,7 @@ from loguru import logger
 from pipecat.frames.frames import (
     Frame,
     InputTransportMessageFrame,
+    InterruptionFrame,
     LLMContextFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
@@ -34,7 +35,24 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.llm_service import LLMService
 
+from voice_service.chart_parser import VoiceChartStreamSplitter
 from voice_service.emotion import DEFAULT_EMOTION, EmotionTagParser, EmotionUpdateFrame
+from voice_service.hud_observer import (
+    ClientApproveFrame,
+    ManualInterruptSystemFrame,
+    SetLanguageSystemFrame,
+    TurnLanguageFrame,
+)
+from voice_service.i18n_voice import (
+    VOICE_LANG_LABELS,
+    detect_spoken_lang_switch,
+    get_error_speech,
+    get_permission_prompt_speech,
+    get_still_working_narration,
+    get_tool_narration,
+    normalize_voice_lang,
+    resolve_turn_lang,
+)
 
 # 工具名 → 多句自然口语过渡语池（随机抽取，避免每轮机械重复同一句话）
 _TOOL_NARRATIONS: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
@@ -74,6 +92,168 @@ _SENTENCE_END = set("。！？!?；;\n")
 _STILL_WORKING_SECS = 12.0
 
 
+# 工具名 → (战术模块分类标识, 全息界面中文模块名称)
+_TOOL_CATEGORIES: list[tuple[tuple[str, ...], str, str]] = [
+    (("kb_search", "kb_", "knowledge"), "kb", "企业知识库检索"),
+    (("production_issue",), "issue", "生产现场异常库"),
+    (("board_memo",), "memo", "晨会白板纪要"),
+    (("internal_api", "mes", "hsjm"), "mes", "制造执行系统接口"),
+    (("weather",), "env", "气象环境遥测"),
+    (("web_search", "web_fetch", "search"), "web", "广域情报检索"),
+    (("ask_agent", "agent", "swarm", "expert"), "expert", "多专家协同会诊"),
+    (("bash", "shell", "command"), "exec", "终端指令执行器"),
+    (("skill",), "skill", "专项业务技能"),
+]
+
+
+# 制造执行系统 /mes-api/<Controller>/... 路由 → (业务子脑分类键, 中文业务模块标题)
+_MES_ROUTE_MODULES: list[tuple[tuple[str, ...], str, str]] = [
+    (
+        (
+            "projectinfo",
+            "projectplan",
+            "projecttask",
+            "projectcycle",
+            "projectcompletion",
+            "projectlinebody",
+            "projectcost",
+            "projectmaterial",
+            "projectprocurement",
+            "taskmileage",
+            "taskdetails",
+            "taskstate",
+            "destuffingissue",
+            "productionissue",
+        ),
+        "project",
+        "项目管理与看板模块",
+    ),
+    (
+        (
+            "standardmaterial",
+            "materialcategory",
+            "minpurchaseqty",
+            "kingdeeunit",
+            "requirementsplanning",
+            "requestsource",
+            "materialhistoricalprice",
+            "materialcostreduction",
+            "materialprice",
+            "podetail",
+            "api/po",
+            "purchasereceipt",
+            "receiptdetail",
+            "procurementrequest",
+            "assistrequest",
+            "machiningrequest",
+            "urgencybill",
+            "closingrecord",
+            "refunding",
+            "arrivalrate",
+            "planarrivalrate",
+            "invoice",
+            "aiphotofeedback",
+        ),
+        "supply",
+        "物料采购与发票模块",
+    ),
+    (
+        (
+            "wm_materialrequisition",
+            "inventorybalance",
+            "materialinventory",
+            "distributerecord",
+            "warehousing",
+            "stockinlog",
+            "groundlog",
+            "/detail/",
+            "destuffing",
+            "allocationrecord",
+            "alteration",
+            "designchangerate",
+            "numberofaudits",
+            "bomdistribute",
+        ),
+        "warehouse",
+        "仓储领料与清单模块",
+    ),
+    (
+        (
+            "workorder",
+            "orderhandler",
+            "demand",
+            "process",
+            "drawpaper",
+            "program",
+            "fabricationtype",
+            "materialtype",
+            "screwtorque",
+            "timingchart",
+            "qualityinspection",
+            "qualitypending",
+            "materialcheck",
+            "qualifiedtask",
+            "taskinspect",
+        ),
+        "mfg",
+        "制造工单与质检模块",
+    ),
+    (
+        (
+            "empattendance",
+            "attendance",
+            "empleave",
+            "afterovertime",
+            "employeeschedule",
+            "invalidworking",
+            "outsourced",
+            "projectmanpower",
+            "scenemanpower",
+            "personnel",
+            "projectcapacity",
+            "capacityreport",
+            "taskreport",
+            "reportingstatistics",
+            "monthlyunreported",
+            "workflow",
+            "workformtask",
+            "defaultapprover",
+            "businesstype",
+            "/ou/",
+            "employee",
+            "position",
+            "workshop",
+            "datadictionary",
+            "holiday",
+            "notice",
+            "dailyinspection",
+        ),
+        "hr",
+        "人力考勤与审批模块",
+    ),
+]
+
+
+def _classify_tool(tool_name: str, tool_input: Any = None) -> tuple[str, str]:
+    """根据工具名称及请求路径提取战术分类与纯中文业务模块标题。"""
+    lowered = tool_name.lower()
+    if isinstance(tool_input, dict) and any(k in lowered for k in ("internal_api", "mes", "hsjm")):
+        raw_url = str(tool_input.get("url") or tool_input.get("path") or "").lower()
+        if "/boardmemo" in raw_url:
+            return "memo", "晨会白板纪要"
+        if "/productionissue" in raw_url:
+            return "issue", "生产现场异常库"
+        if "/kb/" in raw_url:
+            return "kb", "企业知识库检索"
+        for route_keys, mod_cat, mod_label in _MES_ROUTE_MODULES:
+            if any(rk in raw_url for rk in route_keys):
+                return mod_cat, mod_label
+    for keys, category, label in _TOOL_CATEGORIES:
+        if any(k in lowered for k in keys):
+            return category, label
+    return "core", f"智能子模块 · {tool_name or '通用'}"
+
+
 def _narration_for(tool_name: str) -> str:
     lowered = tool_name.lower()
     for keys, candidates in _TOOL_NARRATIONS:
@@ -105,30 +285,106 @@ class OpenHarnessAgentService(LLMService):
         gateway_base_url: str,
         token: str,
         session_id: str,
+        language: str = "zh",
         **kwargs,
     ):
         super().__init__(**kwargs)
         self._base = gateway_base_url.rstrip("/")
         self._session_id = session_id
+        self._language = normalize_voice_lang(language)
+        self.last_asr_lang: str = ""
         self._headers = {"Authorization": f"Bearer {token}"} if token else {}
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0))
         self._active_run_id: str | None = None
+        self._pending_permission_id: str | None = None
+        self._turn_task: asyncio.Task | None = None
         # 上一轮被打断时的用户原话，下一轮一并带上，避免智能体丢失上下文
         self._interrupted_user_text: list[str] = []
         # 上一轮回答到一半被打断时的（问题，已回答开头）
         self._interrupted_exchange: tuple[str, str] | None = None
         self._background: set[asyncio.Task] = set()
 
+    @property
+    def pending_permission_id(self) -> str | None:
+        """当前挂起等待人工授权的请求编号；为空表示无待确认项。"""
+        return self._pending_permission_id
+
+    async def _cancel_active_turn(self) -> None:
+        """立即取消当前正在运行的网关对话协程，避免阻塞后续帧处理。"""
+        task = self._turn_task
+        self._turn_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    def _launch_turn(self, user_text: str) -> None:
+        """以非阻塞后台任务启动新一轮对话，确保审批帧、打断帧与后续提问随时可响应。"""
+        prev = self._turn_task
+        if prev is not None and not prev.done():
+            prev.cancel()
+        task = asyncio.get_running_loop().create_task(self._run_turn(user_text))
+        self._turn_task = task
+
+        def _on_done(done_task: asyncio.Task) -> None:
+            if self._turn_task is done_task:
+                self._turn_task = None
+            if not done_task.cancelled():
+                exc = done_task.exception()
+                if exc:
+                    logger.error(f"对话轮次任务异常退出：{exc}")
+
+        task.add_done_callback(_on_done)
+
+    async def _start_interruption(self):
+        """等待安全指令口头确认期间，屏蔽人声开口对当前智能体生成流的中断误杀。"""
+        if self._pending_permission_id:
+            logger.debug(
+                f"正等待安全授权 ({self._pending_permission_id})，保留网关流不中断以接收口头确认"
+            )
+            return
+        await self._cancel_active_turn()
+        await super()._start_interruption()
+
     # ------------------------------------------------------------------
     # 帧处理
     # ------------------------------------------------------------------
     async def process_frame(self, frame: Frame, direction: FrameDirection):
+        if isinstance(frame, ClientApproveFrame):
+            await self.resolve_pending_permission(
+                approved=frame.approved,
+                request_id=frame.request_id,
+                source="button",
+            )
+            return
+        if isinstance(frame, ManualInterruptSystemFrame):
+            self._pending_permission_id = None
+            if self._active_run_id:
+                self._spawn(self._abort(self._active_run_id))
+            await self._cancel_active_turn()
+            await super()._start_interruption()
+            await self.push_frame(InterruptionFrame(), FrameDirection.DOWNSTREAM)
+            return
+        if isinstance(frame, SetLanguageSystemFrame):
+            self._language = normalize_voice_lang(frame.language)
+            await self._send_ui(
+                {
+                    "type": "language_changed",
+                    "language": self._language,
+                    "label": VOICE_LANG_LABELS.get(self._language, self._language),
+                }
+            )
+            await self.push_frame(frame, direction)
+            return
+
         await super().process_frame(frame, direction)
 
         if isinstance(frame, LLMContextFrame):
             user_text = _last_user_text(frame)
             if user_text:
-                await self._run_turn(user_text)
+                self._launch_turn(user_text)
         elif isinstance(frame, InputTransportMessageFrame):
             await self._handle_client_message(frame.message)
             await self.push_frame(frame, direction)
@@ -139,13 +395,23 @@ class OpenHarnessAgentService(LLMService):
         """推送一条前端字幕/状态消息（紧急帧，不受音频排队影响）。"""
         await self.push_frame(OutputTransportMessageUrgentFrame(message=payload))
 
-    async def _handle_client_message(self, message: Any) -> None:
-        """处理前端发来的控制消息，目前支持权限确认。"""
-        if not isinstance(message, dict) or message.get("type") != "approve":
+    async def resolve_pending_permission(
+        self,
+        *,
+        approved: bool,
+        request_id: str = "",
+        source: str = "button",
+        spoken_text: str = "",
+    ) -> None:
+        """向网关立即提交安全授权决定，并同步通知前端关闭确认舱。"""
+        req_id = request_id or self._pending_permission_id or ""
+        if not req_id:
             return
+        if self._pending_permission_id == req_id:
+            self._pending_permission_id = None
         body = {
-            "request_id": str(message.get("request_id", "")),
-            "approved": bool(message.get("approved")),
+            "request_id": req_id,
+            "approved": bool(approved),
             "scope": "once",
         }
         try:
@@ -154,9 +420,59 @@ class OpenHarnessAgentService(LLMService):
                 json=body,
                 headers=self._headers,
             )
-            logger.info(f"权限确认已提交：{body}，状态码 {resp.status_code}")
+            logger.info(f"权限确认已穿透提交（来源={source}）：{body}，状态码 {resp.status_code}")
         except Exception:  # noqa: BLE001
             logger.exception("提交权限确认失败")
+
+        await self._send_ui(
+            {
+                "type": "permission_resolved",
+                "request_id": req_id,
+                "approved": bool(approved),
+                "source": source,
+                "spoken": spoken_text,
+            }
+        )
+
+    async def cancel_pending_permission_turn(self) -> None:
+        """用户在等待确认时直接换了新问题：自动拒绝旧请求并终止旧轮次，为新问题让路。"""
+        req_id = self._pending_permission_id
+        self._pending_permission_id = None
+        if req_id:
+            await self.resolve_pending_permission(approved=False, request_id=req_id, source="superseded")
+        if self._active_run_id:
+            await self._abort(self._active_run_id)
+        await self._cancel_active_turn()
+        await super()._start_interruption()
+
+    async def _handle_client_message(self, message: Any) -> None:
+        """处理前端发来的控制消息：支持键盘文本混合输入与兼容兜底审批。"""
+        if not isinstance(message, dict):
+            return
+        msg_type = message.get("type")
+        if msg_type == "text_input":
+            text = str(message.get("text") or "").strip()
+            if text:
+                if self._pending_permission_id or self._turn_task is not None:
+                    await self.cancel_pending_permission_turn()
+                self._launch_turn(text)
+            return
+        if msg_type == "approve":
+            await self.resolve_pending_permission(
+                approved=bool(message.get("approved")),
+                request_id=str(message.get("request_id") or ""),
+                source="button",
+            )
+            return
+        if msg_type == "set_language":
+            self._language = normalize_voice_lang(str(message.get("language") or "zh"))
+            await self._send_ui(
+                {
+                    "type": "language_changed",
+                    "language": self._language,
+                    "label": VOICE_LANG_LABELS.get(self._language, self._language),
+                }
+            )
 
     # ------------------------------------------------------------------
     # 一轮对话
@@ -178,7 +494,26 @@ class OpenHarnessAgentService(LLMService):
         if notes:
             content = "（上下文：" + "；".join(notes) + "）\n" + user_text
 
-        await self._send_ui({"type": "user_text", "text": user_text})
+        # 若用户直接用口头指令要求切换中/英/日/韩（如“跟我说日语吧”“换成韩语”），自动同步更新会话语种与前端选择器
+        spoken_target = detect_spoken_lang_switch(user_text)
+        if spoken_target and spoken_target != self._language:
+            self._language = spoken_target
+            await self.push_frame(SetLanguageSystemFrame(language=spoken_target), FrameDirection.UPSTREAM)
+            await self.push_frame(SetLanguageSystemFrame(language=spoken_target), FrameDirection.DOWNSTREAM)
+            await self._send_ui(
+                {
+                    "type": "language_changed",
+                    "language": spoken_target,
+                    "label": VOICE_LANG_LABELS.get(spoken_target, spoken_target),
+                    "source": "voice",
+                }
+            )
+
+        turn_lang = resolve_turn_lang(self._language, user_text, self.last_asr_lang)
+        self.last_asr_lang = ""
+
+        await self._send_ui({"type": "user_text", "text": user_text, "language": turn_lang})
+        await self.push_frame(TurnLanguageFrame(language=turn_lang))
         await self.push_frame(LLMFullResponseStartFrame())
         await self.start_processing_metrics()
         await self.start_ttfb_metrics()
@@ -190,7 +525,33 @@ class OpenHarnessAgentService(LLMService):
         reply_so_far = ""
         completed = False
         emotion_parser = EmotionTagParser()
+        chart_splitter = VoiceChartStreamSplitter()
         current_emotion = DEFAULT_EMOTION
+        tool_started_at: dict[str, Any] = {}
+
+        async def _emit_spoken_and_charts(clean_chunk: str, *, flush_end: bool = False) -> None:
+            nonlocal spoke_anything, reply_so_far, last_char
+            spoken_out, extracted_charts = chart_splitter.feed(clean_chunk)
+            if flush_end:
+                tail_spoken, tail_charts = chart_splitter.flush()
+                spoken_out += tail_spoken
+                extracted_charts.extend(tail_charts)
+            if spoken_out:
+                await self.stop_ttfb_metrics()
+                spoke_anything = True
+                reply_so_far += spoken_out
+                last_char = spoken_out.rstrip()[-1:] or last_char
+                await self.push_frame(LLMTextFrame(spoken_out))
+                await self._send_ui({"type": "assistant_delta", "text": spoken_out})
+            for ch in extracted_charts:
+                await self._send_ui(
+                    {
+                        "type": "chart",
+                        "title": ch.title,
+                        "chart_type": ch.chart_type,
+                        "option": ch.option,
+                    }
+                )
 
         async def _set_emotion(emotion: str) -> None:
             nonlocal current_emotion
@@ -205,7 +566,13 @@ class OpenHarnessAgentService(LLMService):
             async with self._client.stream(
                 "POST",
                 f"{self._base}/sessions/{self._session_id}/messages",
-                json={"content": content, "run_id": run_id, "voice_mode": True},
+                json={
+                    "content": content,
+                    "run_id": run_id,
+                    "voice_mode": True,
+                    "voice_lang": turn_lang,
+                    "kb": {"enabled": True},
+                },
                 headers=self._headers,
             ) as resp:
                 if resp.status_code != 200:
@@ -213,10 +580,10 @@ class OpenHarnessAgentService(LLMService):
                     logger.error(f"网关返回 {resp.status_code}：{detail}")
                     await _set_emotion("抱歉")
                     if resp.status_code in (401, 403):
-                        spoken = "登录已失效，请重新登录后再试。"
+                        spoken = get_error_speech("auth", turn_lang)
                         ui_message = "登录令牌无效或已过期（网关返回 401/403），请在页面上重新登录"
                     else:
-                        spoken = "哎呀，智能体服务暂时连不上，稍后再试一下吧。"
+                        spoken = get_error_speech("gateway", turn_lang)
                         ui_message = f"网关 {resp.status_code}：{detail}"
                     await self.push_frame(LLMTextFrame(spoken))
                     await self._send_ui({"type": "error", "message": ui_message})
@@ -239,52 +606,98 @@ class OpenHarnessAgentService(LLMService):
                             if detected_emotion:
                                 await _set_emotion(detected_emotion)
                             if clean_text:
-                                await self.stop_ttfb_metrics()
-                                spoke_anything = True
-                                reply_so_far += clean_text
-                                last_char = clean_text.rstrip()[-1:] or last_char
-                                await self.push_frame(LLMTextFrame(clean_text))
-                                await self._send_ui({"type": "assistant_delta", "text": clean_text})
+                                await _emit_spoken_and_charts(clean_text)
+                    elif kind == "thinking_delta":
+                        # 中间调工具步骤产生的排查说明：仅静默刷新界面进度提示，绝不送入语音合成或正文气泡
+                        raw_thought = str(event.get("text") or "").strip()
+                        if raw_thought and not spoke_anything:
+                            first_line = raw_thought.splitlines()[0].strip()
+                            if len(first_line) > 42:
+                                first_line = first_line[:42] + "…"
+                            if first_line:
+                                await self._send_ui(
+                                    {
+                                        "type": "narration",
+                                        "text": first_line,
+                                        "tool_name": "",
+                                        "label": "推理排查中",
+                                    }
+                                )
                     elif kind == "tool_call":
                         tool_name = str(event.get("tool_name") or "")
-                        await self._send_ui({"type": "tool", "phase": "start", "tool_name": tool_name})
+                        tool_input = event.get("tool_input")
                         now = time.monotonic()
+                        tool_started_at[tool_name] = (now, tool_input)
+                        category, label = _classify_tool(tool_name, tool_input)
+                        await self._send_ui(
+                            {
+                                "type": "tool",
+                                "phase": "start",
+                                "tool_name": tool_name,
+                                "category": category,
+                                "label": label,
+                            }
+                        )
                         narration = None
                         if narration_count == 0:
-                            narration = _narration_for(tool_name)
+                            narration = get_tool_narration(tool_name, turn_lang)
                         elif narration_count == 1 and not spoke_anything and now - last_narration >= _STILL_WORKING_SECS:
-                            narration = random.choice(_STILL_WORKING_NARRATIONS)
+                            narration = get_still_working_narration(turn_lang)
                         if narration:
                             narration_count += 1
                             last_narration = now
                             await self.stop_ttfb_metrics()
                             await _set_emotion(DEFAULT_EMOTION)
+                            await self._send_ui(
+                                {
+                                    "type": "narration",
+                                    "text": narration,
+                                    "tool_name": tool_name,
+                                    "label": label,
+                                }
+                            )
                             # 用 TTSSpeakFrame 立即播报，不等断句器的后续文本，也不写入上下文
                             await self.push_frame(
                                 TTSSpeakFrame(narration, append_to_context=False)
                             )
                             last_char = "。"
                     elif kind == "tool_result":
+                        t_name = str(event.get("tool_name") or "")
+                        started_entry = tool_started_at.pop(t_name, None)
+                        if isinstance(started_entry, tuple):
+                            started, saved_input = started_entry
+                        else:
+                            started, saved_input = started_entry, None
+                        elapsed_ms = max(1, round((time.monotonic() - started) * 1000)) if started else None
+                        category, label = _classify_tool(t_name, saved_input)
                         await self._send_ui(
                             {
                                 "type": "tool",
                                 "phase": "end",
-                                "tool_name": event.get("tool_name"),
+                                "tool_name": t_name,
+                                "category": category,
+                                "label": label,
                                 "is_error": bool(event.get("is_error")),
+                                "elapsed_ms": elapsed_ms,
                             }
                         )
                     elif kind == "permission_request":
+                        req_id = str(event.get("request_id") or "")
+                        self._pending_permission_id = req_id or None
                         await self._send_ui(
                             {
                                 "type": "permission_request",
-                                "request_id": event.get("request_id"),
+                                "request_id": req_id,
                                 "tool_name": event.get("tool_name"),
                                 "reason": event.get("reason"),
                             }
                         )
                         await _set_emotion("认真")
                         await self.push_frame(
-                            TTSSpeakFrame("这一步需要你点一下确认，你看下屏幕。", append_to_context=False)
+                            TTSSpeakFrame(
+                                get_permission_prompt_speech(turn_lang),
+                                append_to_context=False,
+                            )
                         )
                         last_char = "。"
                     elif kind == "status":
@@ -294,20 +707,15 @@ class OpenHarnessAgentService(LLMService):
                         await self._send_ui({"type": "error", "message": message})
                         if message != "Generation aborted" and not spoke_anything:
                             await _set_emotion("抱歉")
-                            await self.push_frame(LLMTextFrame("哎呀，刚刚处理时出了点小状况，你再试一次吧。"))
+                            await self.push_frame(LLMTextFrame(get_error_speech("turn", turn_lang)))
                     elif kind == "done":
                         # 注意：网关每完成一次模型调用（包括决定调用工具的中间步骤）都会发 done，
                         # 并不代表整轮结束；整轮结束以 SSE 流关闭为准，这里继续读取。
                         continue
 
-                # 流关闭前把解析器里可能残留的短缓冲全部吐出
+                # 流关闭前把解析器与图表剥离器里可能残留的缓冲全部冲刷吐出
                 _, tail_text = emotion_parser.flush()
-                if tail_text:
-                    await self.stop_ttfb_metrics()
-                    spoke_anything = True
-                    reply_so_far += tail_text
-                    await self.push_frame(LLMTextFrame(tail_text))
-                    await self._send_ui({"type": "assistant_delta", "text": tail_text})
+                await _emit_spoken_and_charts(tail_text, flush_end=True)
                 completed = True
         except asyncio.CancelledError:
             # 用户插话：通知网关终止本轮，并记住被打断的原话
@@ -327,6 +735,7 @@ class OpenHarnessAgentService(LLMService):
             completed = True
         finally:
             await self.stop_processing_metrics()
+            self._pending_permission_id = None
             if self._active_run_id == run_id:
                 self._active_run_id = None
             if completed:
@@ -355,6 +764,7 @@ class OpenHarnessAgentService(LLMService):
         await super().cleanup()
         if self._active_run_id:
             await self._abort(self._active_run_id)
+        await self._cancel_active_turn()
         if self._background:
             await asyncio.gather(*self._background, return_exceptions=True)
         await self._client.aclose()

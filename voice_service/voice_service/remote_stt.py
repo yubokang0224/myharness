@@ -10,18 +10,23 @@ Pipecat 的 SegmentedSTTService 会在人声检测切出语音段后自动重采
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import AsyncGenerator
+from typing import Any
 
 import httpx
 from loguru import logger
 
 from pipecat.frames.frames import ErrorFrame, Frame, TranscriptionFrame
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.stt_service import SegmentedSTTService
 from pipecat.transcriptions.language import Language
 from pipecat.utils.time import time_now_iso8601
 
 from voice_service.hotwords import apply_corrections
+from voice_service.hud_observer import SetLanguageSystemFrame
+from voice_service.i18n_voice import normalize_voice_lang
 
 _SAMPLE_RATE = 16000
 _MAX_WAV_BYTES = 12 * 1024 * 1024
@@ -35,6 +40,14 @@ _LANG_MAP = {
     "de": Language.DE,
     "fr": Language.FR,
     "es": Language.ES,
+}
+
+_REMOTE_LANG_CODES = {
+    "zh": "zh-CN",
+    "en": "en-US",
+    "ja": "ja-JP",
+    "ko": "ko-KR",
+    "auto": "auto",
 }
 
 
@@ -87,13 +100,14 @@ class RemoteAsrClient:
             logger.warning(f"远程 ASR 健康检查失败（启动不中断）：{exc}")
         return None
 
-    async def transcribe_wav(self, wav_bytes: bytes) -> str:
-        """发送 16kHz WAV 字节并解析识别文本。"""
+    async def transcribe_wav(self, wav_bytes: bytes, *, lang: str | None = None) -> str:
+        """发送 16kHz WAV 字节并解析识别文本，支持按次指定目标语言代码。"""
         if len(wav_bytes) > _MAX_WAV_BYTES:
             raise ValueError(f"单段音频超过 12 MiB 上限（当前 {len(wav_bytes) / 1024 / 1024:.1f} MiB）")
+        target_lang = (lang or self.lang or "zh-CN").strip()
         resp = await self._client.post(
             "/api/asr/transcribe",
-            params={"lang": self.lang},
+            params={"lang": target_lang},
             content=wav_bytes,
             headers={"Content-Type": "audio/wav"},
         )
@@ -108,46 +122,96 @@ class RemoteAsrClient:
         text = str(payload.get("text") or "").strip()
         if not text:
             return ""
-        return apply_corrections(text, self.corrections)
+        if target_lang.lower().startswith("zh"):
+            return apply_corrections(text, self.corrections)
+        return text
 
     async def aclose(self) -> None:
         await self._client.aclose()
 
 
 class RemoteHttpSTTService(SegmentedSTTService):
-    """按人声检测切出的语音段调用远程 HTTP ASR 识别。"""
+    """混合多擎语音识别服务：中文优先走远程工业热词引擎，英/日/韩及自动语种优先调度本地五语种极速模型。"""
 
     @property
     def wants_wav_segments(self) -> bool:
-        """让基类自动封装 16 位单声道 WAV 头，直接以 audio/wav 发送。"""
+        """让基类自动封装 16 位单声道 WAV 头，兼容远程发送与本地零拷贝解包。"""
         return True
 
     @property
     def segment_sample_rate(self) -> int:
-        """远程服务标准采样率为 16kHz。"""
+        """标准输入采样率为 16kHz。"""
         return _SAMPLE_RATE
 
-    def __init__(self, *, client: RemoteAsrClient, **kwargs):
+    def __init__(
+        self,
+        *,
+        client: RemoteAsrClient,
+        language: str = "",
+        multilingual_recognizer: Any = None,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
         self._client = client
-        self._language = _to_pipecat_language(client.lang)
+        self._lang_code = normalize_voice_lang(language or client.lang)
+        self._multilingual_recognizer = multilingual_recognizer
 
     def can_generate_metrics(self) -> bool:
         return True
 
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        if isinstance(frame, SetLanguageSystemFrame):
+            self._lang_code = normalize_voice_lang(frame.language)
+            logger.info(f"识别引擎语种已热切换为：{self._lang_code}")
+            await self.push_frame(frame, direction)
+            return
+        await super().process_frame(frame, direction)
+
+    async def _decode_local_multilingual(self, wav_bytes: bytes) -> tuple[str, str]:
+        from voice_service.sherpa_stt import decode_wav_with_sense_voice
+
+        text, detected = await asyncio.to_thread(
+            decode_wav_with_sense_voice, self._multilingual_recognizer, wav_bytes
+        )
+        if detected == "zh" and self._client.corrections:
+            text = apply_corrections(text, self._client.corrections)
+        return text, detected
+
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame | None, None]:
         await self.start_processing_metrics()
+        detected_code = self._lang_code
         try:
-            text = await self._client.transcribe_wav(audio)
+            if self._lang_code in ("en", "ja", "ko", "auto") and self._multilingual_recognizer is not None:
+                text, detected_code = await self._decode_local_multilingual(audio)
+                if self._lang_code != "auto":
+                    detected_code = self._lang_code
+            else:
+                remote_code = _REMOTE_LANG_CODES.get(self._lang_code, self._client.lang)
+                try:
+                    if remote_code == self._client.lang:
+                        text = await self._client.transcribe_wav(audio)
+                    else:
+                        text = await self._client.transcribe_wav(audio, lang=remote_code)
+                    detected_code = "zh" if self._lang_code == "auto" else self._lang_code
+                except Exception:
+                    if self._multilingual_recognizer is None:
+                        raise
+                    logger.warning("远程 ASR 暂不可用，自动切换至本地多语种模型兜底识别")
+                    text, detected_code = await self._decode_local_multilingual(audio)
         except Exception as exc:  # noqa: BLE001
-            logger.exception("远程 ASR 识别失败")
+            logger.exception("语音识别失败")
             await self.stop_processing_metrics()
-            yield ErrorFrame(f"远程语音识别失败：{exc}")
+            yield ErrorFrame(f"语音识别失败：{exc}")
             return
         await self.stop_processing_metrics()
 
         if not text or _FILLER_RE.match(text):
             logger.debug(f"忽略空白或语气词识别结果：[{text}]")
             return
-        logger.info(f"远程识别结果：[{text}]")
-        yield TranscriptionFrame(text, self._user_id, time_now_iso8601(), self._language)
+        logger.info(f"语音识别结果（{detected_code}）：[{text}]")
+        yield TranscriptionFrame(
+            text,
+            self._user_id,
+            time_now_iso8601(),
+            _to_pipecat_language(detected_code),
+        )

@@ -561,11 +561,23 @@ class VisionModelConfig(BaseModel):
         return bool(self.model and self.api_key)
 
 
+class MesAgentAccountConfig(BaseModel):
+    """制造执行系统数字员工专属服务账号配置（由网关托管登录与续期）。"""
+
+    account: str = ""
+    password: str = ""
+    login_type: str = "PC"
+
+
 class InternalApiSettings(BaseModel):
     """Backend API targets that may receive the current HSJM user token."""
 
     base_url: str = ""
     agent_api_base_url: str = ""
+    mes_base_url: str = ""
+    mes_default_account: str = ""
+    mes_default_password: str = ""
+    mes_agent_accounts: dict[str, MesAgentAccountConfig] = Field(default_factory=dict)
     allowlist: list[str] = Field(default_factory=list)
     dingtalk_token: str = ""
 
@@ -1078,6 +1090,7 @@ def _apply_env_overrides(settings: Settings) -> Settings:
 
     internal_base_url = os.environ.get("OHMO_INTERNAL_API_BASE_URL")
     internal_agent_base_url = os.environ.get("OHMO_AGENT_API_BASE_URL")
+    internal_mes_base_url = os.environ.get("OHMO_MES_API_BASE_URL")
     internal_allowlist = os.environ.get("OHMO_INTERNAL_API_ALLOWLIST")
     internal_dingtalk_token = os.environ.get("OHMO_INTERNAL_API_DINGTALK_TOKEN")
     internal_updates: dict[str, Any] = {}
@@ -1085,6 +1098,8 @@ def _apply_env_overrides(settings: Settings) -> Settings:
         internal_updates["base_url"] = internal_base_url.strip()
     if internal_agent_base_url is not None:
         internal_updates["agent_api_base_url"] = internal_agent_base_url.strip()
+    if internal_mes_base_url is not None:
+        internal_updates["mes_base_url"] = internal_mes_base_url.strip()
     if internal_allowlist is not None:
         internal_updates["allowlist"] = [
             item.strip() for item in internal_allowlist.split(",") if item.strip()

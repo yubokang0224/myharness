@@ -17,7 +17,9 @@ from typing import Any
 import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from pydantic import BaseModel
 
@@ -37,6 +39,8 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
 from voice_service.agent_bridge import OpenHarnessAgentService
 from voice_service.config import VoiceConfig, load_config
+from voice_service.hud_observer import VoiceHudObserver, VoicePermissionInterceptor
+from voice_service.i18n_voice import SUPPORTED_VOICE_LANGS, normalize_voice_lang
 from voice_service.serializer import BrowserVoiceSerializer
 
 _STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -63,6 +67,16 @@ async def lifespan(_: FastAPI):
         )
         await asr_client.check_health()
         _engines["asr"] = asr_client
+        # 若本地存在多语种 SenseVoice 模型，一并加载共享实例以支撑英/日/韩及自动语种识别
+        if cfg.asr_model_dir and Path(cfg.asr_model_dir).is_dir():
+            from voice_service.sherpa_stt import load_sense_voice
+
+            try:
+                _engines["asr_multilingual"] = await asyncio.to_thread(
+                    load_sense_voice, cfg.asr_model_dir, "auto", cfg.asr_threads
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"加载本地多语种辅助识别模型失败（仅保留远程识别）：{exc}")
     elif cfg.asr_engine == "paraformer":
         from voice_service.paraformer_stt import ParaformerEngine, load_hotwords
 
@@ -131,6 +145,14 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="HSJM 语音对话服务", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+app.mount("/static", StaticFiles(directory=str(_STATIC)), name="static")
 
 
 @app.get("/")
@@ -156,6 +178,9 @@ async def health():
                 else (str(cfg.tts_speaker_id) if cfg else None)
             ),
             "tts_trim_silence": cfg.qwen3_tts_trim_silence if cfg and cfg.tts_engine == "qwen3" else None,
+            "supported_languages": list(SUPPORTED_VOICE_LANGS),
+            "multilingual_asr_ready": ("asr_multilingual" in _engines) or (cfg.asr_engine == "sensevoice" if cfg else False),
+            "default_agent": cfg.default_agent_name if cfg else "小明",
             "gateway": cfg.gateway_base_url if cfg else None,
         }
     )
@@ -241,7 +266,9 @@ async def voice_ws(websocket: WebSocket):
             raise ValueError("第一条消息必须是 start")
         token = str(start.get("token") or "")
         requested_voice = str(start.get("voice") or "").strip()
-        session_id = await _ensure_session(cfg, token, start.get("session_id"), start.get("agent_name"))
+        requested_lang = normalize_voice_lang(str(start.get("language") or "zh"))
+        requested_agent = str(start.get("agent_name") or "").strip() or cfg.default_agent_name
+        session_id = await _ensure_session(cfg, token, start.get("session_id"), requested_agent)
     except WebSocketDisconnect:
         return
     except Exception as exc:  # noqa: BLE001
@@ -251,9 +278,15 @@ async def voice_ws(websocket: WebSocket):
         return
 
     await websocket.send_json(
-        {"type": "ready", "session_id": session_id, "sample_rate": tts_engine.sample_rate}
+        {
+            "type": "ready",
+            "session_id": session_id,
+            "agent_name": requested_agent,
+            "sample_rate": tts_engine.sample_rate,
+            "language": requested_lang,
+        }
     )
-    logger.info(f"语音会话开始：{session_id}")
+    logger.info(f"语音会话开始：{session_id}（数字员工={requested_agent}，语种={requested_lang}）")
 
     transport = FastAPIWebsocketTransport(
         websocket,
@@ -267,7 +300,11 @@ async def voice_ws(websocket: WebSocket):
     if cfg.asr_engine == "remote":
         from voice_service.remote_stt import RemoteHttpSTTService
 
-        stt = RemoteHttpSTTService(client=_engines["asr"])
+        stt = RemoteHttpSTTService(
+            client=_engines["asr"],
+            language=requested_lang,
+            multilingual_recognizer=_engines.get("asr_multilingual"),
+        )
     elif cfg.asr_engine == "paraformer":
         from voice_service.paraformer_stt import ParaformerSTTService
 
@@ -275,11 +312,12 @@ async def voice_ws(websocket: WebSocket):
     else:
         from voice_service.sherpa_stt import SherpaSenseVoiceSTTService
 
-        stt = SherpaSenseVoiceSTTService(recognizer=_engines["asr"], language=cfg.asr_language)
+        stt = SherpaSenseVoiceSTTService(recognizer=_engines["asr"], language=requested_lang)
     agent = OpenHarnessAgentService(
         gateway_base_url=cfg.gateway_base_url,
         token=token,
         session_id=session_id,
+        language=requested_lang,
     )
     if cfg.tts_engine == "qwen3":
         from voice_service.qwen3_tts import Qwen3HttpTTSService
@@ -288,6 +326,7 @@ async def voice_ws(websocket: WebSocket):
             client=tts_engine,
             min_sentence_chars=cfg.qwen3_tts_min_sentence_chars,
             voice_override=requested_voice,
+            language=requested_lang,
         )
     else:
         from voice_service.sherpa_tts import SherpaKokoroTTSService
@@ -305,6 +344,7 @@ async def voice_ws(websocket: WebSocket):
         context,
         user_params=LLMUserAggregatorParams(
             user_turn_strategies=turn_strategies,
+            empty_user_turn=None,
             vad_analyzer=SileroVADAnalyzer(
                 params=VADParams(
                     confidence=cfg.vad_confidence,
@@ -315,13 +355,17 @@ async def voice_ws(websocket: WebSocket):
         ),
     )
 
+    perm_interceptor = VoicePermissionInterceptor(agent=agent)
+    hud_observer = VoiceHudObserver()
     pipeline = Pipeline(
         [
             transport.input(),
             stt,
+            perm_interceptor,
             aggregators.user(),
             agent,
             tts,
+            hud_observer,
             transport.output(),
             aggregators.assistant(),
         ]

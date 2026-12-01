@@ -41,6 +41,10 @@ class VoiceConfig:
     auth_base_url: str = field(
         default_factory=lambda: _env("VOICE_AUTH_BASE_URL", "http://127.0.0.1:2415")
     )
+    # 神经语音台默认绑定的数字员工名称（客户端未显式指定时自动接入小明）
+    default_agent_name: str = field(
+        default_factory=lambda: _env("VOICE_DEFAULT_AGENT", "小明")
+    )
     # 语音服务监听地址
     host: str = field(default_factory=lambda: _env("VOICE_HOST", "0.0.0.0"))
     port: int = field(default_factory=lambda: int(_env("VOICE_PORT", "2417")))

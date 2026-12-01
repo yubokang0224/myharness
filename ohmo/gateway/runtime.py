@@ -929,6 +929,8 @@ class OhmoSessionRuntimePool:
                 agent_name=metadata.get("agent_name") or self._session_agents.get(session_key),
                 channel=channel,
                 platform=metadata.get("platform") or channel,
+                sender_id=metadata.get("sender_id"),
+                sender_name=metadata.get("sender_name"),
                 request_content=user_prompt,
                 response_text=response_text or None,
                 status=status,

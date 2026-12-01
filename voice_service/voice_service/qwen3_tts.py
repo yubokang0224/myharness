@@ -28,7 +28,14 @@ import httpx
 import numpy as np
 from loguru import logger
 
-from pipecat.frames.frames import ErrorFrame, Frame, InterruptionFrame, TTSAudioRawFrame
+from pipecat.frames.frames import (
+    ErrorFrame,
+    Frame,
+    InputTransportMessageFrame,
+    InterruptionFrame,
+    OutputTransportMessageUrgentFrame,
+    TTSAudioRawFrame,
+)
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.tts_service import TTSService
 from pipecat.utils.text.base_text_aggregator import Aggregation, TextType
@@ -41,6 +48,13 @@ from voice_service.emotion import (
     DEFAULT_EMOTION_INSTRUCTIONS,
     EmotionUpdateFrame,
     normalize_emotion,
+)
+from voice_service.hud_observer import SetLanguageSystemFrame, TurnLanguageFrame
+from voice_service.i18n_voice import (
+    MULTILINGUAL_EMOTION_INSTRUCTIONS,
+    TTS_LANGUAGE_NAMES,
+    detect_text_lang,
+    normalize_voice_lang,
 )
 
 _CHUNK_READ_BYTES = 4096
@@ -320,13 +334,26 @@ class Qwen3TTSClient:
             trust_env=False,
         )
 
-    def resolve_params(self, emotion: str | None, *, voice_override: str = "") -> tuple[str, str]:
-        """根据当前模式、情绪与可选会话音色覆写解析目标 (voice, instructions)。"""
+    def resolve_params(
+        self,
+        emotion: str | None,
+        *,
+        voice_override: str = "",
+        language: str = "zh",
+    ) -> tuple[str, str]:
+        """根据当前模式、情绪、会话音色与目标语种解析 (voice, instructions)。"""
         emo = normalize_emotion(emotion)
+        norm_lang = normalize_voice_lang(language)
+        foreign_instruct = (
+            MULTILINGUAL_EMOTION_INSTRUCTIONS.get(norm_lang, {}).get(emo)
+            if norm_lang in ("en", "ja", "ko")
+            else None
+        )
         if self.mode == "voicedesign":
             # VoiceDesign 模型无内置说话人且无声纹编码器，voice 必须留空，仅传情绪指令
             instruct = (
-                self.emotion_instructions.get(emo)
+                foreign_instruct
+                or self.emotion_instructions.get(emo)
                 or self.instructions
                 or DEFAULT_EMOTION_INSTRUCTIONS[DEFAULT_EMOTION]
             )
@@ -334,7 +361,10 @@ class Qwen3TTSClient:
 
         override = voice_override.strip()
         target_voice = override or self.emotion_voices.get(emo) or self.voice
-        target_instruct = self.emotion_instructions.get(emo) or self.instructions
+        if foreign_instruct and self.mode in ("customvoice", "voicedesign"):
+            target_instruct = foreign_instruct
+        else:
+            target_instruct = self.emotion_instructions.get(emo) or self.instructions
         return target_voice, target_instruct
 
     async def check_health(self) -> int:
@@ -441,13 +471,19 @@ class Qwen3TTSClient:
         emotion: str | None = None,
         *,
         voice_override: str = "",
+        language: str = "zh",
     ) -> tuple[dict[str, object], str]:
-        voice, instruct = self.resolve_params(emotion, voice_override=voice_override)
+        norm_lang = normalize_voice_lang(language)
+        voice, instruct = self.resolve_params(
+            emotion, voice_override=voice_override, language=norm_lang
+        )
         payload: dict[str, object] = {
             "input": text,
             "voice": voice,
             "response_format": "pcm",
         }
+        if norm_lang in ("en", "ja", "ko") and norm_lang in TTS_LANGUAGE_NAMES:
+            payload["language"] = TTS_LANGUAGE_NAMES[norm_lang]
         if self.stream_mode == "audio":
             payload["stream"] = True
             payload["stream_format"] = "audio"
@@ -490,10 +526,11 @@ class Qwen3TTSClient:
         *,
         emotion: str | None = None,
         voice_override: str = "",
+        language: str = "zh",
     ) -> AsyncGenerator[tuple[bytes, int], None]:
         """流式拉取 16 位单声道 PCM 音频，保证偶数字节对齐并可选裁切句首静音。"""
         payload, target_voice = self._build_speech_payload(
-            text, emotion=emotion, voice_override=voice_override
+            text, emotion=emotion, voice_override=voice_override, language=language
         )
         can_re_register = bool(target_voice and target_voice in self.voice_refs and self.mode != "voicedesign")
         max_attempts = 2 if can_re_register else 1
@@ -555,11 +592,13 @@ class Qwen3HttpTTSService(TTSService):
         client: Qwen3TTSClient,
         min_sentence_chars: int = 10,
         voice_override: str = "",
+        language: str = "zh",
         **kwargs,
     ):
         self._client = client
         self._current_emotion = DEFAULT_EMOTION
         self._voice_override = voice_override.strip()
+        self._current_language = normalize_voice_lang(language)
         super().__init__(
             sample_rate=client.sample_rate,
             push_start_frame=True,
@@ -579,11 +618,33 @@ class Qwen3HttpTTSService(TTSService):
         return True
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
+        if isinstance(frame, SetLanguageSystemFrame):
+            self._current_language = normalize_voice_lang(frame.language)
+            logger.info(f"合成引擎会话语种切换为：{self._current_language}")
+            await self.push_frame(frame, direction)
+            return
+        if isinstance(frame, TurnLanguageFrame):
+            self._current_language = normalize_voice_lang(frame.language)
+            await self.push_frame(frame, direction)
+            return
         if isinstance(frame, EmotionUpdateFrame):
             self._current_emotion = normalize_emotion(frame.emotion)
             logger.debug(f"合成情绪切换为：{self._current_emotion}")
             await self.push_frame(frame, direction)
             return
+        if isinstance(frame, InputTransportMessageFrame):
+            msg = frame.message if isinstance(frame.message, dict) else {}
+            if msg.get("type") == "set_voice":
+                self._voice_override = str(msg.get("voice") or "").strip()
+                active_voice = self._voice_override or self._client.voice or "默认"
+                logger.info(f"运行期热切换合成音色：{active_voice}")
+                await self.push_frame(
+                    OutputTransportMessageUrgentFrame(
+                        message={"type": "voice_changed", "voice": active_voice}
+                    ),
+                    direction,
+                )
+                return
         if isinstance(frame, InterruptionFrame):
             self._current_emotion = DEFAULT_EMOTION
         await super().process_frame(frame, direction)
@@ -595,10 +656,16 @@ class Qwen3HttpTTSService(TTSService):
             return
 
         emotion = self._current_emotion
+        base_lang = "zh" if self._current_language == "auto" else self._current_language
+        # 逐句按实际输出文字脚本校验语种（如含假名必走日语、含谚文必走韩语、纯英文必走英语），防止跨语种声字错位
+        eff_lang = detect_text_lang(text, fallback=base_lang)
         await self.start_tts_usage_metrics(text)
         try:
             async for pcm, sr in self._client.stream_pcm(
-                text, emotion=emotion, voice_override=self._voice_override
+                text,
+                emotion=emotion,
+                voice_override=self._voice_override,
+                language=eff_lang,
             ):
                 await self.stop_ttfb_metrics()
                 yield TTSAudioRawFrame(

@@ -1,71 +1,49 @@
-# Manufacturing And Work Order Queries
+# 模块六：制造车间工单、机加工序需求、图纸程序与工艺参数
 
-Use this reference for manufacturing work orders, work order handling, order handling statistics, machining demand, process, program, drawing, and worker lists.
+调用前请遵守 `common.md` 的 `/mes-api` 规范。严禁调用工单开工、暂停、完工、入库、移交等状态变更路由。
 
-Load `common.md` before calling APIs.
+## 1. 制造工单与工序流转处理
 
-## Work Orders
-
-| Endpoint | Method | Use |
+| 接口路径 | 方法 | 用途与常用筛选参数 |
 | --- | --- | --- |
-| `/WorkOrders/GetListPaged` | GET | Work order paged list. |
-| `/WorkOrders/GetMobileListPaged` | GET | Mobile work order paged view. |
-| `/WorkOrders/GetTotalMainCount` | POST | Work order main count. |
-| `/WorkOrders/GetList` | GET | Unpaged work order list; use only for small confirmed scopes. |
-| `/WorkOrders/Get` | GET | Work order detail by `id`. |
-| `/WorkOrders/GetPreProcess` | POST | Previous process lookup. Body: `TaskProcessDTO`; use only when confirming process context. |
+| `/mes-api/WorkOrders/GetListPaged` | GET | 制造工单主表分页查询（`page`, `limit`）。 |
+| `/mes-api/WorkOrders/GetMobileListPaged` | GET | 车间移动端制造工单进度分页视图。 |
+| `/mes-api/WorkOrders/Get` | GET | 按 `id` 查询制造工单详情。 |
+| `/mes-api/WorkOrderHandler/GetListPaged` | GET | 工序报工处理主表分页查询。 |
+| `/mes-api/WorkOrderHandler/GetListPagedTreeNew` | GET | 工单工序树形流转进度分页查询。 |
+| `/mes-api/WorkOrderHandlerDetails/GetListPaged` | GET | 工序加工记录明细分页查询。 |
+| `/mes-api/WorkOrderAssignmentDetails/GetListPaged` | GET | 工单派工明细分页查询。 |
+| `/mes-api/WorkOrderTransferDetails/GetListPaged` | GET | 工序移交明细分页查询。 |
+| `/mes-api/WorkOrderMaterialRecivedDetails/GetListPaged` | GET | 工单物料接收明细分页查询。 |
+| `/mes-api/WorkOrderInventoryDetails/GetListPaged` | GET | 工单完工入库明细分页查询。 |
+| `/mes-api/OrderHandlerStatics/GetListPaged` | GET | 制造工序报工统计分页查询。 |
+| `/mes-api/OrderHandlerStaticsGroup/GetListPaged` | GET | 制造报工班组汇总分页查询。 |
 
-Do not call execution routes such as `Excute`, `Pause`, `Restore`, `Terminate`, `Finish`, `InventoryIn`, or callback routes.
+## 2. 机加/制造需求单、需求采购与费用清单
 
-## Work Order Handling
-
-| Endpoint | Method | Use |
+| 接口路径 | 方法 | 用途与常用筛选参数 |
 | --- | --- | --- |
-| `/WorkOrderHandler/GetListPaged` | GET | Work order handler paged list. |
-| `/WorkOrderHandler/GetListPagedTree` | GET | Work order handler tree paged list. |
-| `/WorkOrderHandler/GetListPagedTreeNew` | GET | New work order handler tree paged list. |
-| `/WorkOrderHandler/GetTotalMainCount` | POST | Work order handler main count. |
-| `/WorkOrderHandler/GetMobileMainGroup` | GET | Mobile main group. |
-| `/WorkOrderHandler/GetMobileMainGroupList` | GET | Mobile main group list. |
-| `/WorkOrderHandlerDetails/GetListPaged` | GET | Work order handler detail paged list. |
-| `/WorkOrderInventoryDetails/GetListPaged` | GET | Work order inventory detail paged list. |
-| `/WorkOrderMaterialRecivedDetails/GetListPaged` | GET | Work order received material detail paged list. |
-| `/WorkOrderAssignmentDetails/GetListPaged` | GET | Work order assignment detail paged list. |
-| `/WorkOrderTransferDetails/GetListPaged` | GET | Work order transfer detail paged list. |
+| `/mes-api/DemandBasicInfos/GetListPaged` | GET | 制造/机加需求基础单分页查询（`page`, `limit`）。 |
+| `/mes-api/DemandMeterialInfos/GetListPaged` | GET | 制造需求原材料信息分页查询。 |
+| `/mes-api/DemandPucharseOrders/GetListPaged` | GET | 制造需求关联外协/采购单分页查询。 |
+| `/mes-api/DemandPucharseOrderDetails/GetListPaged` | GET | 制造需求采购单明细分页查询。 |
+| `/mes-api/DemandFeeList/GetListPaged` | GET | 制造需求费用列表分页查询。 |
+| `/mes-api/DemandFeeDetails/GetListPaged` | GET | 制造需求费用明细分页查询。 |
+| `/mes-api/DemandStatics/GetListPaged` | GET | 制造需求处理统计分页查询。 |
+| `/mes-api/DemandStaticsGroup/GetListPaged` | GET | 制造需求处理汇总分页查询。 |
 
-## Order Handling Statistics
+## 3. 标准工序、图纸、加工程序与工艺参数（扭矩/节拍）
 
-| Endpoint | Method | Use |
+| 接口路径 | 方法 | 用途与常用筛选参数 |
 | --- | --- | --- |
-| `/OrderHandlerStatics/GetListPaged` | GET | Order handling statistics paged list. |
-| `/OrderHandlerStatics/GetTotalMainCount` | POST | Order handling main count. |
-| `/OrderHandlerStatics/GetMobileListPagedGroup` | GET | Mobile grouped order handling list. |
-| `/OrderHandlerStatics/GetMobileListPagedGroupbyDemandNo` | GET | Mobile grouped list by demand number. |
-| `/OrderHandlerStaticsGroup/GetListPaged` | GET | Order handling statistics group paged list. |
-| `/OrderHandlerStaticsGroup0/GetListPaged` | GET | Order handling statistics group0 paged list. |
-
-## Machining Demand And Process
-
-| Endpoint | Method | Use |
-| --- | --- | --- |
-| `/DemandBasicInfos/GetListPaged` | GET | Machining demand base info. |
-| `/DemandMeterialInfos/GetListPaged` | GET | Demand material info. |
-| `/DemandPucharseOrders/GetListPaged` | GET | Demand purchase orders. |
-| `/DemandPucharseOrderDetails/GetListPaged` | GET | Demand purchase order details. |
-| `/DemandFeeDetails/GetListPaged` | GET | Demand fee details. |
-| `/DemandStatics/GetListPaged` | GET | Demand statistics. |
-| `/DemandStaticsGroup/GetTotalMainCount` | POST | Demand statistics group main count. |
-| `/DemandStaticsGroup/GetListPaged` | GET | Demand statistics group paged list. |
-| `/Process/GetListPaged` | GET | Process paged list. |
-| `/ProcessbyDemand/GetListPaged` | GET | Process by demand paged list. |
-| `/ProcessWorkerList/GetListPaged` | GET | Process worker list. |
-| `/ProcessOperatorList/GetListPaged` | GET | Process operator list. |
-| `/ProgramInfos/GetListPaged` | GET | Program info. |
-| `/ProgramDetails/GetListPaged` | GET | Program detail. |
-| `/Drawpapers/GetListPaged` | GET | Drawing/paper list. |
-
-## Query Notes
-
-- For production status, start with work orders, then work order handler trees, then demand/process details.
-- For demand number questions, use the grouped order handling endpoints and demand purchase/detail endpoints.
-- Treat all execution/status-changing/detail-create routes as forbidden even if they are exposed with GET or POST, including `HandlerDetail/{id}` and `TransferDetail/{id}`.
+| `/mes-api/Process/GetListPaged` | GET | 标准制造工序字典分页查询。 |
+| `/mes-api/ProcessbyDemand/GetListPaged` | GET | 按制造需求单查询工序路线排程。 |
+| `/mes-api/ProcessOperatorList/GetListPaged` | GET | 工序操作组员名单分页查询。 |
+| `/mes-api/ProcessWorkerList/GetListPaged` | GET | 工序报工组员名单分页查询。 |
+| `/mes-api/FabricationType/GetListPaged` | GET | 加工类型字典查询。 |
+| `/mes-api/MaterialType/GetListPaged` | GET | 原材料材质字典查询。 |
+| `/mes-api/Drawpapers/GetListPaged` | GET | 制造加工图纸需求档案分页查询。 |
+| `/mes-api/ProgramInfos/GetListPaged` | GET | 数控加工编程需求主表分页查询。 |
+| `/mes-api/ProgramDetails/GetListPaged` | GET | 编程需求详情分页查询。 |
+| `/mes-api/ScrewTorque/GetListPaged` | GET | 装配螺丝扭矩工艺数据分页查询。 |
+| `/mes-api/TimingChart/Get` | GET | 按 `id` 查询产线工位时序节拍图详情。 |
