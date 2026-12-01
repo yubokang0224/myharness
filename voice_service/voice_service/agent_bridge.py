@@ -69,6 +69,10 @@ _TOOL_NARRATIONS: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
         ("我看一下白板纪要。", "稍等，我查查白板记录。"),
     ),
     (
+        ("employee_contact", "employee_notify"),
+        ("嗯，我查一下通讯录。", "好嘞，我来处理一下消息通知。"),
+    ),
+    (
         ("internal_api", "mes", "hsjm"),
         ("稍等啊，我查一下系统数据。", "嗯，我连系统看一下。"),
     ),
@@ -97,6 +101,7 @@ _TOOL_CATEGORIES: list[tuple[tuple[str, ...], str, str]] = [
     (("kb_search", "kb_", "knowledge"), "kb", "企业知识库检索"),
     (("production_issue",), "issue", "生产现场异常库"),
     (("board_memo",), "memo", "晨会白板纪要"),
+    (("employee_contact", "employee_notify"), "notify", "员工消息通知"),
     (("internal_api", "mes", "hsjm"), "mes", "制造执行系统接口"),
     (("weather",), "env", "气象环境遥测"),
     (("web_search", "web_fetch", "search"), "web", "广域情报检索"),

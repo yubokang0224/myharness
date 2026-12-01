@@ -57,8 +57,3 @@ description: 查询华数锦明制造执行系统（MES/MOM）十大完整业务
 | 九·人事考勤 | 请假与加班记录 | GET | `/mes-api/EmpLeaveRecord/GetListPaged` | `page`, `limit`, `EmpName`, `StartTimeStart`, `StartTimeEnd`, `OnlyOneself=false`（加班用 `AfterOvertimeRecords/GetListPaged`） |
 | 十·审批组织 | 审批表单与流转查询 | GET | `/mes-api/WorkFlowForm/GetListPaged` | `page`, `limit`, `FormCode`, `Title`, `SendEmpName`, `BusinessType`, `Status` |
 | 十·审批组织 | 部门组织与员工档案 | GET | `/mes-api/Employee/GetListPaged` | `page`, `limit`, `EmpName`, `EmpCode`, `Keyword`, `DepartmentID`（部门树用 `/mes-api/OU/GetTreeList`） |
-
-## 回复风格要求
-
-- **文字对话场景**：简洁清晰列出核心结论、关键单据/指标明细及数据来源模块；**仅当用户明确要求查看图表时**才附带标准 ```` ```echarts ```` 纯 JSON 图表配置块（用户未提图表时严禁擅自追加）；空结果或接口报错如实说明。
-- **语音对话场景（`voice_mode`）**：调用工具前不要输出多余铺垫语，拿到结果后用 2～3 句自然干练的口语播报汇总结论与极值（口语正文中严禁使用 `**`、`-`、`#` 或表格符号）；**仅当用户明确要求画图（柱状图、折线图、饼图等）时**，才在口语总结最末尾换行输出一个严格合法的 ```` ```echarts ```` 纯 JSON 代码块，用户未明确要求画图时严禁输出任何图表块。

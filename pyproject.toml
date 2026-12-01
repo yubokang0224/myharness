@@ -38,6 +38,7 @@ dependencies = [
     "uvicorn[standard]>=0.30.0",
     "python-multipart>=0.0.9",
     "python-jose[cryptography]>=3.3.0",
+    "pypinyin>=0.50.0",
 ]
 
 [project.optional-dependencies]
