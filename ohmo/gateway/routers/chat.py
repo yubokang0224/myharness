@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta
 import hashlib
 import json
 import logging
@@ -37,6 +38,7 @@ from ohmo.gateway.schemas.chat import (
     ApproveRequest,
     ArtifactInfo,
     CreateSessionRequest,
+    ExecutionStepInfo,
     MemoryInfo,
     MessageInfo,
     MessageRequest,
@@ -50,6 +52,7 @@ from ohmo.gateway.schemas.chat import (
     SSEPermissionRequest,
     SSEStatus,
     SSETextDelta,
+    SSEThinkingDelta,
     SSEToolCall,
     SSEToolResult,
 )
@@ -148,6 +151,166 @@ _LEGACY_OUTPUT_PREFIXES = (
 _LEGACY_PATH_LABEL_RE = re.compile(
     r"^\s*(?:路径|path|file|output)\s*[:：]\s*(?P<path>.+?)\s*$", re.IGNORECASE
 )
+_LEADING_EMOTION_TAG_RE = re.compile(r"^\s*[\[【]\s*(?:日常|开心|抱歉|认真)\s*[\]】]\s*")
+_ANY_EMOTION_TAG_RE = re.compile(r"[\[【]\s*(?:日常|开心|抱歉|认真)\s*[\]】]")
+_CHART_INTENT_RE = re.compile(
+    r"(?:柱状图|折线图|饼图|扇形图|环形图|趋势图|对比图|占比图|分布图|排行图|统计图|条形图|雷达图|漏斗图|散点图|仪表盘|图表|可视化"
+    r"|画.{0,4}图|做.{0,4}图|生成.{0,4}图|用图.{0,3}展示|echarts|\bchart\b|\bgraph\b|\bplot\b|グラフ|차트|그래프)",
+    re.IGNORECASE,
+)
+_ECHARTS_FENCE_STRIP_RE = re.compile(r"\n*```(?:echarts|chart)\b[\s\S]*?```\s*", re.IGNORECASE)
+
+
+def _user_wants_chart(user_text: str) -> bool:
+    """判断用户本句话是否明确表达了查看统计图表的意图（避免“图纸/图号”误触发或旧会话惯性乱画图）。"""
+    if not user_text:
+        return False
+    return bool(_CHART_INTENT_RE.search(user_text))
+
+
+def _strip_message_echarts_blocks(message_obj: Any) -> None:
+    """当用户未要求画图时，同步清理持久化消息对象中的图表代码块，防止刷新页面或后续轮次残留图表。"""
+    content = getattr(message_obj, "content", None)
+    if not isinstance(content, list):
+        return
+    for block in content:
+        text_val = getattr(block, "text", None)
+        if isinstance(text_val, str) and "```" in text_val:
+            block.text = _ECHARTS_FENCE_STRIP_RE.sub("", text_val).rstrip()
+
+
+class _RealtimeTextStreamFilter:
+    """管理后台文字模式零延迟逐字流式过滤器：首包剥离偶发情绪标签，按需拦截未请求的图表代码块，普通正文零缓冲直出。"""
+
+    def __init__(self, *, allow_chart: bool) -> None:
+        self._allow_chart = allow_chart
+        self._checked_leading_tag = False
+        self._lead_buf = ""
+        self._fence_buf = ""
+        self._in_suppressed_chart = False
+
+    def reset_step(self) -> None:
+        self._checked_leading_tag = False
+        self._lead_buf = ""
+        self._fence_buf = ""
+        self._in_suppressed_chart = False
+
+    def feed(self, chunk: str) -> str:
+        if not chunk:
+            return ""
+        text = chunk
+        if not self._checked_leading_tag:
+            self._lead_buf += text
+            stripped = self._lead_buf.lstrip()
+            if not stripped:
+                return ""
+            if stripped[0] not in ("[", "【"):
+                self._checked_leading_tag = True
+                text = self._lead_buf
+                self._lead_buf = ""
+            else:
+                close_idx = -1
+                for ch in ("]", "】"):
+                    pos = stripped.find(ch)
+                    if pos != -1 and (close_idx == -1 or pos < close_idx):
+                        close_idx = pos
+                if close_idx == -1:
+                    if len(stripped) <= 8:
+                        return ""
+                    # 超过 8 个字符仍未闭合，说明只是普通方括号正文，立即原样释放
+                    self._checked_leading_tag = True
+                    text = self._lead_buf
+                    self._lead_buf = ""
+                else:
+                    self._checked_leading_tag = True
+                    text = _strip_voice_emotion_prefix(self._lead_buf)
+                    self._lead_buf = ""
+                    if not text:
+                        return ""
+
+        if self._allow_chart:
+            return text
+        return self._filter_chart_fence(text, final=False)
+
+    def flush(self) -> str:
+        out = ""
+        if not self._checked_leading_tag and self._lead_buf:
+            self._checked_leading_tag = True
+            out += _strip_voice_emotion_prefix(self._lead_buf)
+            self._lead_buf = ""
+        if self._allow_chart:
+            return out
+        return out + self._filter_chart_fence("", final=True)
+
+    def _filter_chart_fence(self, text: str, *, final: bool) -> str:
+        data = self._fence_buf + text
+        self._fence_buf = ""
+        emit_parts: list[str] = []
+        while data:
+            if self._in_suppressed_chart:
+                end_pos = data.find("```")
+                if end_pos == -1:
+                    if not final:
+                        self._fence_buf = data[-2:] if len(data) >= 2 else data
+                    return "".join(emit_parts)
+                data = data[end_pos + 3 :].lstrip("\r\n")
+                self._in_suppressed_chart = False
+                continue
+
+            tick_pos = data.find("`")
+            if tick_pos == -1:
+                emit_parts.append(data)
+                break
+            if tick_pos > 0:
+                emit_parts.append(data[:tick_pos])
+                data = data[tick_pos:]
+
+            # data 现在以 ` 开头：判断是否为 ```echarts 或 ```chart
+            if len(data) < 10 and not final:
+                # 仅当可能是 ```echarts / ```chart 前缀时暂存几字节，否则立即释放
+                lower_head = data.lower()
+                if any(
+                    cand.startswith(lower_head) or lower_head.startswith(cand)
+                    for cand in ("```echarts", "```chart")
+                ):
+                    self._fence_buf = data
+                    break
+            lower_data = data.lower()
+            if lower_data.startswith("```echarts") or lower_data.startswith("```chart"):
+                nl_pos = data.find("\n")
+                if nl_pos == -1 and not final:
+                    self._fence_buf = data
+                    break
+                self._in_suppressed_chart = True
+                data = data[nl_pos + 1 :] if nl_pos != -1 else ""
+                continue
+
+            # 普通反引号或普通代码块（如 `code` 或 ```python），立即释放前导反引号不阻塞流式
+            run_len = len(data) - len(data.lstrip("`"))
+            emit_parts.append(data[: max(1, run_len)])
+            data = data[max(1, run_len) :]
+
+        return "".join(emit_parts)
+
+
+def _strip_voice_emotion_prefix(text: str) -> str:
+    """剥离语音情绪标签前缀，避免在思考折叠栏或文字页正文中露出标签。"""
+    if not text:
+        return text
+    return _LEADING_EMOTION_TAG_RE.sub("", text, count=1)
+
+
+def _split_pre_emotion_draft(raw_text: str) -> tuple[str, str]:
+    """若模型在正式语音回复的情绪标签（如 [认真]）前先输出了推演草稿，将其切分为（前置草稿, 正式回复）。"""
+    if not raw_text:
+        return "", ""
+    m = _ANY_EMOTION_TAG_RE.search(raw_text)
+    if m and m.start() > 0:
+        draft = raw_text[: m.start()].strip()
+        formal = raw_text[m.start() :]
+        if formal.strip():
+            return draft, formal
+    return "", raw_text
 
 _FILE_LINK_GUIDANCE = (
     "\n\n[生成文件引用规范]\n"
@@ -580,6 +743,109 @@ def _prepare_user_text(body: MessageRequest, attachment_notes: str = "") -> str:
     return user_text
 
 
+_VOICE_MODE_GUIDANCE = (
+    "\n\n[语音对话模式 · 最高优先级输出规则]（仅本条消息生效）\n"
+    "用户正在通过语音与你实时对话，你输出的文字会被直接朗读，屏幕上看不到排版。必须遵守：\n"
+    "1. 角色与口吻：若本会话未指定特定专业角色，你的唯一名字就是华数锦明的智能语音搭档“小明”（严禁自称“小锦”或“写代码助手”，即使历史记录或前文出现过其他名字也必须统一自称“小明”），能陪聊、查企业知识库、调各业务专家、查天气办事务。若已指定具体专家角色，保留该专家职责并改用自然口语沟通。\n"
+    "2. 情绪标签：每轮回答最开头先输出一个情绪标签，只能从 [日常]、[开心]、[抱歉]、[认真] 中选一个（只放在整条回复最开头，不要出现在句中，也不要解释标签）：\n"
+    "   - [日常]：平时聊天、轻松回答、一般询问；\n"
+    "   - [开心]：打招呼、好消息、称赞或轻松互动；\n"
+    "   - [抱歉]：查不到、网络卡顿、操作失败、致歉或安抚；\n"
+    "   - [认真]：汇报数据指标、设备排查步骤、安全提醒、写入前确认。\n"
+    "3. 像真人同事当面说话：多用自然口语，可适度带“嗯、哎呀、行、你看啊、没问题”等自然接话，严禁客服腔、说明书腔和报错术语（把“SSL/API 超时”说成“网有点卡，刚刚没查到”）。\n"
+    "4. 简短精炼：口语正文总长度不超过 120 个汉字，最多 3 句话；先说结论与极值对比，用户追问再展开。\n"
+    "5. 口语正文严禁出现排版符号：口语朗读段落中不要用 #、*、|、-、—、表格、编号列表、链接或表情；需要口头列举时用“第一……第二……”或顿号连成自然口语，最多列三项。\n"
+    "6. 可视化图表按需输出规则（严禁擅自追加图表）：\n"
+    "   - 只有当用户在本句话中【明确要求】画图或查看图表（例如明确说出“柱状图、折线图、饼图、趋势图、占比图、画个图、用图表展示”）时，才在口语结论的最末尾换行附带一个 ```echarts 纯 JSON 代码块（含 title.text、tooltip 与真实数值 series，严禁编造凑数数值）。\n"
+    "   - 若用户未明确要求画图（包括普通数据查询、数量统计、知识库检索、培训文档问答、日常聊天），【严禁】输出任何 ```echarts 代码块！\n"
+    "7. 需要写入、提交或修改业务数据时，先用一句话复述要点并问“确认吗？”。\n"
+    "8. 识别文本可能有同音错字，结合上下文理解；关键信息不确定时简短反问。\n"
+    "9. 不要说“根据知识库”“以下是”之类生硬开场白；凡涉及公司软件操作方法（如金蝶、制造系统、办公流程）、企业规章、岗位工艺、培训教材、作业准备或标准规范的问题，本轮必须先调用一次 kb_search 检索（即使前几轮对话查过其他词，本轮换了新问题也必须重新检索，严禁未调用 kb_search 就声称查不到）；若知识库切片仅有标题或图片占位符而无正文细节，必须如实告知命中了哪份资料但原文为图片，严禁凭通用常识擅自编造条文！\n"
+    "10. 输出语种：除非用户在本句中明确要求改说其他外语，否则无论前几轮历史对话用了什么语言，本轮口语正文必须全程使用【简体中文】口语回复。"
+)
+
+
+_VOICE_LANG_SPECS: dict[str, tuple[str, str, str, str]] = {
+    "en": (
+        "English",
+        "Xiaoming",
+        "Keep it concise: at most 3 short spoken sentences (under 55 words); state the conclusion first.",
+        "[MANDATORY VOICE LOCK: 1) Reply 100% in natural spoken English (after one leading tag from [日常]/[开心]/[抱歉]/[认真]); NO markdown symbols (*, #, -, tables) in spoken text. 2) ONLY append a ```echarts JSON block if the user EXPLICITLY asks for a chart/graph; otherwise NEVER output any chart block!]",
+    ),
+    "ja": (
+        "日本語（自然で丁寧な話し言葉）",
+        "シャオミン",
+        "簡潔に話すこと：最大3文・140文字以内で、結論から先に自然な話し言葉で伝えてください。",
+        "[最優先音声ロック：1) 先頭の感情タグ（[日常]/[开心]/[抱歉]/[认真]）の後に100%自然な話し言葉の【日本語】のみで簡潔に回答し、記号（*、#、-、表）は厳禁です。2) ユーザーが明示的にグラフ（棒・折れ線・円）を求めた場合のみ末尾に ```echarts JSONブロックを付加し、それ以外では絶対にグラフを出力しないでください！]",
+    ),
+    "ko": (
+        "한국어(자연스럽고 친근한 구어체)",
+        "샤오밍",
+        "간결하게 말하기: 최대 3문장, 130자 이내로 결론부터 자연스러운 구어체로 답하세요.",
+        "[최우선 음성 잠금: 1) 맨 앞 감정 태그([日常]/[开心]/[抱歉]/[认真]) 뒤에 100% 자연스러운 구어체 【한국어】로만 간결히 답하며, 마크다운 기호는 절대 쓰지 마세요. 2) 사용자가 명시적으로 차트/그래프를 요청한 경우에만 맨 끝에 ```echarts JSON 블록을 덧붙이고, 그 외에는 절대 차트를 출력하지 마세요!]",
+    ),
+}
+
+_ZH_TURN_LOCK = (
+    "[最高优先级实时语音输出锁定：\n"
+    "1. 强制语种：无论工具定义或上下文是否有英文，你在每一轮输出的每一个字都必须 100% 使用【简体中文】，严禁输出任何英文句子或技能英文编码！\n"
+    "2. 拿到全部工具数据后，最开头放一个情绪标签（[日常]/[开心]/[抱歉]/[认真]），紧跟 2～3 句简体中文自然口语总结结论（口语正文不要用星号、井号、竖线或列表符号），唯一名字是“小明”。\n"
+    "3. 图表严格按需触发：只有当用户在本句话中【明确要求画图/看图表】（如说出柱状图、折线图、饼图、画图）时，才在口语结论最末尾换行输出一个严格合法的 ```echarts 纯 JSON 代码块；若用户没有明确要求画图，【严禁】输出任何 ```echarts 代码块！]"
+)
+
+
+def _build_foreign_voice_guidance(lang_code: str) -> str:
+    lang_name, persona_name, length_rule, _ = _VOICE_LANG_SPECS[lang_code]
+    return (
+        "\n\n[语音对话模式 · 最高优先级多语种输出规则]（仅本条消息生效）\n"
+        f"用户正在通过实时语音与你对话，当前界面选定的强制输出语言为【{lang_name}】。你的回复将被直接送入该语种语音合成器朗读，必须严格遵守：\n"
+        f"1. 强制输出语言（最高铁律）：无论用户是用中文提问还是用外语提问，也无论之前的历史记录用了什么语言，整条回复正文必须 100% 使用自然地道的【{lang_name}】口语回答！即使企业知识库、白板纪要、现场异常或常州天气工具返回的是中文资料，你也必须在脑内理解后直接翻译并用【{lang_name}】汇报结论，严禁输出中文句子。\n"
+        f"2. 角色与唯一名字：你的唯一名字是「{persona_name}」（严禁自称“小锦”或写代码助手）。\n"
+        "3. 情绪同步标签（唯一保留的固定前缀）：在整条回复的最开头必须先输出一个情绪标签，只能从 [日常]、[开心]、[抱歉]、[认真] 四个标签中选一个（系统会自动剥离该标签并驱动声线情绪，标签后紧跟纯正外语正文，严禁翻译方括号内的标签，也严禁在正文中再出现任何括号备注）：\n"
+        "   - [日常]：普通问答与日常交流；[开心]：问候、好消息；[抱歉]：未查到或异常致歉；[认真]：汇报数据指标、安全步骤或操作确认。\n"
+        f"4. 长度约束：{length_rule}\n"
+        "5. 口语正文无符号：朗读正文中严禁输出星号(*)、井号(#)、竖线(|)、括号注音、列表符号或表情符号。\n"
+        f"6. 图表按需输出规则：仅当用户明确要求查看图表（柱状图/折线图/饼图）时，才在口语结论末尾换行附带一个严格合法的 ```echarts 纯 JSON 代码块（含【{lang_name}】的 title.text、tooltip 与 series）；用户未明确要求图表时严禁输出代码块。\n"
+        "7. 写入或修改数据前先用一句话复述要点并口头询问是否确认。"
+    )
+
+
+def _current_date_note() -> str:
+    """生成实时系统日期锚点，防止大模型将今年年份误写为训练截止年份。"""
+    now = datetime.now()
+    seven_days_ago = (now - timedelta(days=7)).strftime("%Y-%m-%d")
+    today_str = now.strftime("%Y-%m-%d")
+    weekdays = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
+    wd = weekdays[now.weekday()]
+    return (
+        f"\n\n[系统实时时钟锚点] 当前真实日期为 {today_str}（{wd}），最近一周起止参考为 {seven_days_ago} 至 {today_str}。"
+        "推算“今天、昨天、最近一周、本月、今年”等相对时间参数时，必须严格使用当前真实年份与日期，严禁误用旧年份！"
+    )
+
+
+def _voice_turn_lock_suffix(body: MessageRequest) -> str:
+    """生成紧贴本轮用户消息末尾的近场输出语言强锁（推理后自动剥离，不污染持久化历史）。"""
+    date_anchor = _current_date_note()
+    if not getattr(body, "voice_mode", False):
+        return date_anchor
+    raw_lang = (getattr(body, "voice_lang", None) or "zh").strip().lower()
+    prefix = raw_lang.split("-", 1)[0]
+    if prefix in _VOICE_LANG_SPECS:
+        return date_anchor + "\n\n" + _VOICE_LANG_SPECS[prefix][3]
+    return date_anchor + "\n\n" + _ZH_TURN_LOCK
+
+
+def _voice_mode_note(body: MessageRequest) -> str:
+    """语音模式下追加口语化与多语种输出约束，仅作用于系统提示词，不写入用户文本。"""
+    if not getattr(body, "voice_mode", False):
+        return ""
+    raw_lang = (getattr(body, "voice_lang", None) or "zh").strip().lower()
+    prefix = raw_lang.split("-", 1)[0]
+    if prefix in _VOICE_LANG_SPECS:
+        return _build_foreign_voice_guidance(prefix)
+    return _VOICE_MODE_GUIDANCE
+
+
 def _kb_preference_note(body: MessageRequest) -> str:
     """Render the client's per-message KB preference as a system-prompt suffix.
 
@@ -596,15 +862,21 @@ def _kb_preference_note(body: MessageRequest) -> str:
             "不要调用知识库检索工具（kb_search 或 Kb/Recall），直接基于对话内容和自身知识回答。"
         )
     namespaces = ", ".join(name for name in kb.namespaces if name)
+    voice_tail = (
+        "（当前为语音朗读模式，请用自然简短口语播报检索结果，不要输出星号或编号排版符号。）"
+        if getattr(body, "voice_mode", False)
+        else "并在回复中明确标注参考文档标题与章节/页码。"
+    )
     if namespaces:
         return (
             f"\n\n[知识库检索设置]（仅本条消息生效）用户已启用知识库检索，指定知识库：{namespaces}。"
-            f"回答涉及企业规章制度、工艺参数、电气/机械标准、培训规范或历史经验时，请优先调用 `kb_search` 工具"
-            f"（或 `Kb/Recall`，namespaces 填 [{namespaces}]）检索后再作答，并在回复中明确标注参考文档标题与章节/页码。"
+            f"凡回答涉及公司各类软件与系统操作方法（如金蝶 ERP 新增物料、系统操作手册）、业务流程、企业规章制度、工艺参数、电气/钳工/装配标准、作业准备、培训规范或历史经验的问题，无论前序轮次是否检索过，本轮都必须先调用 `kb_search` 工具"
+            f"（或 `Kb/Recall`，namespaces 填 [{namespaces}]）检索后再作答（严禁未调用 `kb_search` 就声称知识库没有相关资料）；若切片仅为图片占位符无具体文字，如实说明文档名与页码，严禁凭通用常识擅自编造条文。{voice_tail}"
         )
     return (
         "\n\n[知识库检索设置]（仅本条消息生效）用户已启用知识库检索（默认检索正式企业知识库 official_kb）。"
-        "回答涉及企业规章制度、工艺参数、电气/机械标准、培训规范或历史经验时，请优先调用 `kb_search` 工具检索后再作答，并在回复中明确标注参考文档标题与章节/页码。"
+        "凡回答涉及公司各类软件与系统操作方法（如金蝶 ERP 新增物料、系统操作手册）、业务流程、企业规章制度、工艺参数、电气/钳工/装配标准、作业准备、培训规范或历史经验的问题，无论前序轮次是否检索过，本轮都必须先调用 `kb_search` 工具检索后再作答（严禁未调用 `kb_search` 就声称知识库没有相关资料）！"
+        f"严格基于检索返回的真实文本作答（若切片仅为图片占位符无具体文字，如实说明文档名与页码，严禁凭自身通用知识编造内容），{voice_tail}"
     )
 
 
@@ -1132,10 +1404,40 @@ async def get_messages(
         return []
 
     result: list[MessageInfo] = []
+    pending_assistant: dict[str, Any] | None = None
+
+    def _flush_pending_assistant() -> None:
+        """将当前轮次累积的全部中间推理步骤、工具调用与最终回答合并为单条助手消息。"""
+        nonlocal pending_assistant
+        if pending_assistant is None:
+            return
+        body_joined = "\n\n".join(p for p in pending_assistant["content_parts"] if p).strip()
+        thinking_joined = "\n\n".join(p for p in pending_assistant["thinking_parts"] if p).strip()
+        if (
+            body_joined
+            or thinking_joined
+            or pending_assistant["tool_calls"]
+            or pending_assistant["attachments"]
+        ):
+            result.append(
+                MessageInfo(
+                    id=pending_assistant["id"],
+                    role="assistant",
+                    content=body_joined,
+                    thinking=thinking_joined or None,
+                    steps=pending_assistant["steps"],
+                    created_at=pending_assistant["created_at"],
+                    tool_calls=pending_assistant["tool_calls"],
+                    attachments=pending_assistant["attachments"],
+                )
+            )
+        pending_assistant = None
+
     for msg in snap.get("messages", []):
         role = msg.get("role", "user")
         text = ""
         tool_calls: list[dict] = []
+        has_tool_result_block = False
         attachments: list[dict] = (
             msg.get("attachments", []) if isinstance(msg.get("attachments"), list) else []
         )
@@ -1168,10 +1470,11 @@ async def get_messages(
                         }
                     )
                 elif block.get("type") == "tool_result":
+                    has_tool_result_block = True
                     target_id = block.get("tool_use_id", "")
-                    for existing in reversed(result):
-                        matched = False
-                        for call in existing.tool_calls:
+                    matched = False
+                    if pending_assistant is not None:
+                        for call in reversed(pending_assistant["tool_calls"]):
                             if call.get("tool_use_id") == target_id:
                                 call["output"] = block.get("content", "")
                                 call["is_error"] = bool(block.get("is_error", False))
@@ -1182,20 +1485,93 @@ async def get_messages(
                                 )
                                 matched = True
                                 break
-                        if matched:
-                            break
+                    if not matched:
+                        for existing in reversed(result):
+                            for call in existing.tool_calls:
+                                if call.get("tool_use_id") == target_id:
+                                    call["output"] = block.get("content", "")
+                                    call["is_error"] = bool(block.get("is_error", False))
+                                    call["metadata"] = (
+                                        block.get("metadata", {})
+                                        if isinstance(block.get("metadata"), dict)
+                                        else {}
+                                    )
+                                    matched = True
+                                    break
+                            if matched:
+                                break
             elif isinstance(block, str):
                 text += block
-        result.append(
-            MessageInfo(
-                id=msg.get("id", uuid4().hex[:8]),
-                role=role,
-                content=text,
-                created_at=msg.get("created_at", 0.0),
-                tool_calls=tool_calls,
-                attachments=attachments,
+
+        if role == "user":
+            # 纯工具返回结果消息只用于回填当轮工具输出，不打断当轮助手消息聚合，也不渲染为空白用户气泡
+            if has_tool_result_block and not text.strip() and not attachments:
+                continue
+            if not text.strip() and not attachments:
+                continue
+            _flush_pending_assistant()
+            result.append(
+                MessageInfo(
+                    id=msg.get("id", uuid4().hex[:8]),
+                    role="user",
+                    content=text,
+                    thinking=None,
+                    steps=[],
+                    created_at=msg.get("created_at", 0.0),
+                    tool_calls=[],
+                    attachments=attachments,
+                )
             )
-        )
+            continue
+
+        # 助手消息：将同一用户提问后的所有工具步与最终回答步归并到同一条助手回复中
+        if pending_assistant is None:
+            pending_assistant = {
+                "id": msg.get("id", uuid4().hex[:8]),
+                "created_at": msg.get("created_at", 0.0),
+                "content_parts": [],
+                "thinking_parts": [],
+                "steps": [],
+                "tool_calls": [],
+                "attachments": [],
+            }
+        else:
+            if msg.get("id"):
+                pending_assistant["id"] = msg.get("id")
+            if msg.get("created_at"):
+                pending_assistant["created_at"] = msg.get("created_at")
+
+        if attachments:
+            pending_assistant["attachments"].extend(attachments)
+
+        if tool_calls:
+            cleaned_thought = _strip_voice_emotion_prefix(text).strip() or None
+            if cleaned_thought:
+                pending_assistant["thinking_parts"].append(cleaned_thought)
+            pending_assistant["steps"].append(
+                ExecutionStepInfo(
+                    step_index=len(pending_assistant["steps"]) + 1,
+                    thinking=cleaned_thought,
+                    tool_calls=tool_calls,
+                )
+            )
+            pending_assistant["tool_calls"].extend(tool_calls)
+        else:
+            draft_part, formal_part = _split_pre_emotion_draft(text)
+            if draft_part:
+                pending_assistant["thinking_parts"].append(draft_part)
+                pending_assistant["steps"].append(
+                    ExecutionStepInfo(
+                        step_index=len(pending_assistant["steps"]) + 1,
+                        thinking=draft_part,
+                        tool_calls=[],
+                    )
+                )
+            clean_formal = _strip_voice_emotion_prefix(formal_part).strip()
+            if clean_formal:
+                pending_assistant["content_parts"].append(clean_formal)
+
+    _flush_pending_assistant()
     return result
 
 
@@ -1648,7 +2024,7 @@ async def send_message(
                 )
                 + team_roster_suffix
                 + _FILE_LINK_GUIDANCE
-                + _kb_preference_note(body)
+                + _kb_preference_note(body) + _voice_mode_note(body)
             )
 
             budget_error = _input_budget_error(
@@ -1677,7 +2053,7 @@ async def send_message(
                             latest_user_prompt=user_text,
                         )
                         + _FILE_LINK_GUIDANCE
-                        + _kb_preference_note(body)
+                        + _kb_preference_note(body) + _voice_mode_note(body)
                     )
                     budget_error = _input_budget_error(
                         user_text=user_text,
@@ -1725,7 +2101,9 @@ async def send_message(
             except Exception:
                 pass
 
-            user_blocks = [TextBlock(text=user_text)]
+            turn_lock_suffix = _voice_turn_lock_suffix(body)
+            primary_text_block = TextBlock(text=user_text + turn_lock_suffix)
+            user_blocks = [primary_text_block]
             for attachment in body.attachments:
                 local_path = _attachment_path(attachment, effective_cwd)
                 if local_path and _is_image_path(local_path):
@@ -1740,7 +2118,12 @@ async def send_message(
                 attachments=body.attachments,
             )
 
+            is_voice_mode = bool(getattr(body, "voice_mode", False))
+            allow_chart = _user_wants_chart(body.content)
+            realtime_filter = _RealtimeTextStreamFilter(allow_chart=allow_chart)
             text_parts: list[str] = []
+            step_text_buf: list[str] = []
+            step_emitted_buf: list[str] = []
             tool_calls: list[dict[str, Any]] = []
             status_messages: list[str] = []
             turn_recorded = False
@@ -1752,8 +2135,16 @@ async def send_message(
                     break
 
                 if isinstance(event, AssistantTextDelta):
-                    text_parts.append(event.text)
-                    await sse_queue.put(_sse_line(SSETextDelta(text=event.text)))
+                    if is_voice_mode:
+                        # 语音合成不可撤回：仅在语音模式下按小步缓冲，确认无工具调用后再送入朗读流
+                        step_text_buf.append(event.text)
+                    else:
+                        # 管理后台与常规文字对话：零延迟逐字实时流式输出！若该步随后触发工具调用，由前端将已输出的前置文字自动归入步骤折叠面板
+                        step_text_buf.append(event.text)
+                        out_chunk = realtime_filter.feed(event.text)
+                        if out_chunk:
+                            step_emitted_buf.append(out_chunk)
+                            await sse_queue.put(_sse_line(SSETextDelta(text=out_chunk)))
                 elif isinstance(event, ToolExecutionStarted):
                     tool_calls.append(
                         {
@@ -1800,6 +2191,56 @@ async def send_message(
                     ):
                         await sse_queue.put(_sse_line(SSEArtifact(artifact=artifact)))
                 elif isinstance(event, AssistantTurnComplete):
+                    raw_step_text = "".join(step_text_buf)
+                    step_text_buf.clear()
+                    has_tool_uses = bool(getattr(event.message, "tool_uses", None))
+
+                    if is_voice_mode:
+                        if has_tool_uses:
+                            clean_thought = _strip_voice_emotion_prefix(raw_step_text).strip()
+                            if clean_thought:
+                                await sse_queue.put(
+                                    _sse_line(SSEThinkingDelta(text=clean_thought + "\n\n"))
+                                )
+                            continue
+
+                        if raw_step_text:
+                            draft_part, formal_part = _split_pre_emotion_draft(raw_step_text)
+                            if draft_part:
+                                await sse_queue.put(
+                                    _sse_line(SSEThinkingDelta(text=draft_part + "\n\n"))
+                                )
+                            if not allow_chart:
+                                formal_part = _ECHARTS_FENCE_STRIP_RE.sub("", formal_part).rstrip()
+                                _strip_message_echarts_blocks(event.message)
+                            text_parts.append(formal_part)
+                            chunk_size = 64
+                            for idx in range(0, len(formal_part), chunk_size):
+                                await sse_queue.put(
+                                    _sse_line(SSETextDelta(text=formal_part[idx : idx + chunk_size]))
+                                )
+                    else:
+                        tail_chunk = realtime_filter.flush()
+                        if tail_chunk:
+                            step_emitted_buf.append(tail_chunk)
+                            await sse_queue.put(_sse_line(SSETextDelta(text=tail_chunk)))
+                        realtime_filter.reset_step()
+
+                        if has_tool_uses:
+                            # 本步触发了工具调用：先前已流式输出的前置过渡文字会在随后 SSEToolCall 到达时由前端自动收进步骤折叠栏，不计入最终正文
+                            clean_thought = _strip_voice_emotion_prefix(raw_step_text).strip()
+                            if clean_thought:
+                                status_messages.append(clean_thought)
+                            step_emitted_buf.clear()
+                            continue
+
+                        if not allow_chart:
+                            _strip_message_echarts_blocks(event.message)
+                        final_step_emitted = "".join(step_emitted_buf)
+                        step_emitted_buf.clear()
+                        if final_step_emitted:
+                            text_parts.append(final_step_emitted)
+
                     usage_dict = None
                     try:
                         usage_dict = event.usage.__dict__ if event.usage else None
@@ -1813,6 +2254,8 @@ async def send_message(
                             if hasattr(engine, "total_usage")
                             else UsageSnapshot()
                         )
+                        if turn_lock_suffix and primary_text_block.text.endswith(turn_lock_suffix):
+                            primary_text_block.text = user_text
                         if not isinstance(usage_snap, UsageSnapshot):
                             usage_snap = UsageSnapshot()
                         if persist_mode == "session":
@@ -1900,6 +2343,8 @@ async def send_message(
                                     if hasattr(engine, "total_usage")
                                     else UsageSnapshot()
                                 )
+                                if turn_lock_suffix and primary_text_block.text.endswith(turn_lock_suffix):
+                                    primary_text_block.text = user_text
                                 if not isinstance(usage_snap, UsageSnapshot):
                                     usage_snap = UsageSnapshot()
                                 channel = "web" if persist_mode == "session" else "api"
@@ -2198,7 +2643,7 @@ async def send_message_sync(
             settings,
             cwd=effective_cwd,
             latest_user_prompt=user_text,
-        ) + _kb_preference_note(body)
+        ) + _kb_preference_note(body) + _voice_mode_note(body)
 
         budget_error = _input_budget_error(
             user_text=user_text,
@@ -2223,7 +2668,7 @@ async def send_message_sync(
                     settings,
                     cwd=effective_cwd,
                     latest_user_prompt=user_text,
-                ) + _kb_preference_note(body)
+                ) + _kb_preference_note(body) + _voice_mode_note(body)
                 budget_error = _input_budget_error(
                     user_text=user_text,
                     system_prompt=system_prompt,
@@ -2284,9 +2729,10 @@ async def send_message_sync(
             attachments=body.attachments,
         )
 
+        sync_step_buf: list[str] = []
         async for event in engine.submit_message(user_message):
             if isinstance(event, AssistantTextDelta):
-                text_parts.append(event.text)
+                sync_step_buf.append(event.text)
             elif isinstance(event, ToolExecutionStarted):
                 tool_calls.append(
                     {
@@ -2315,6 +2761,17 @@ async def send_message_sync(
                         }
                     )
             elif isinstance(event, AssistantTurnComplete):
+                raw_sync_step = "".join(sync_step_buf)
+                sync_step_buf.clear()
+                if bool(getattr(event.message, "tool_uses", None)):
+                    if raw_sync_step.strip():
+                        status_messages.append(_strip_voice_emotion_prefix(raw_sync_step).strip())
+                    continue
+                if raw_sync_step:
+                    if not _user_wants_chart(body.content):
+                        raw_sync_step = _ECHARTS_FENCE_STRIP_RE.sub("", raw_sync_step).rstrip()
+                        _strip_message_echarts_blocks(event.message)
+                    text_parts.append(_strip_voice_emotion_prefix(raw_sync_step))
                 try:
                     usage_dict = event.usage.__dict__ if event.usage else None
                 except Exception:
@@ -2475,3 +2932,8 @@ async def abort_message(
     active_abort = _abort_events.get(session_id)
     if active_abort and (run_id is None or active_abort[0] == run_id):
         active_abort[1].set()
+        for req_id, req_sess in list(_pending_approval_sessions.items()):
+            if req_sess == session_id:
+                fut = _pending_approvals.get(req_id)
+                if fut is not None and not fut.done():
+                    fut.set_result(PermissionApproval(False, "once"))

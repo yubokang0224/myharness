@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from ohmo.gateway.config import load_gateway_config, save_gateway_config
 from ohmo.gateway.dependencies import _RuntimeState, get_runtime, require_agent_admin
 from ohmo.gateway.schemas.channels import (
+    ChannelPreferencesUpdateRequest,
     ChannelProbeResponse,
     ChannelsOverviewResponse,
     DingTalkBotItemResponse,
@@ -153,14 +154,40 @@ def _validate_bot_name(name: str) -> str:
     return cleaned
 
 
-def _normalize_dingtalk_bots_from_config(dingtalk_cfg: dict[str, Any]) -> list[dict[str, Any]]:
+def _normalize_dingtalk_bots_from_config(
+    dingtalk_cfg: dict[str, Any],
+    *,
+    board_recognition_enabled: bool = False,
+) -> list[dict[str, Any]]:
     """从 gateway.json 的 channel_configs.dingtalk 中提取归一化后的机器人字典列表。"""
     raw_bots = dingtalk_cfg.get("bots")
+    top_defer = dingtalk_cfg.get("defer_board_images")
+    top_domain = str(dingtalk_cfg.get("board_business_domain") or "").strip()
+    top_quiet = dingtalk_cfg.get("board_batch_quiet_seconds")
     bots: list[dict[str, Any]] = []
     if isinstance(raw_bots, list) and raw_bots:
         for item in raw_bots:
             if isinstance(item, dict) and str(item.get("name") or "").strip():
-                bots.append(dict(item))
+                bot_copy = dict(item)
+                # 向后兼容：若单条 bot 未显式写入 defer_board_images，继承顶层 dingtalk_cfg 设置
+                if "defer_board_images" not in bot_copy and top_defer is not None:
+                    bot_copy["defer_board_images"] = bool(top_defer)
+                elif (
+                    not bot_copy.get("defer_board_images")
+                    and board_recognition_enabled
+                    and (
+                        len(raw_bots) == 1
+                        or "项目" in str(bot_copy.get("default_agent") or "")
+                        or "项目" in str(bot_copy.get("name") or "")
+                    )
+                    and "defer_board_images" not in item
+                ):
+                    bot_copy["defer_board_images"] = True
+                if not str(bot_copy.get("board_business_domain") or "").strip() and top_domain:
+                    bot_copy["board_business_domain"] = top_domain
+                if "board_batch_quiet_seconds" not in bot_copy and top_quiet is not None:
+                    bot_copy["board_batch_quiet_seconds"] = top_quiet
+                bots.append(bot_copy)
         return bots
 
     # 兼容旧版单机器人顶层配置
@@ -570,7 +597,10 @@ def _build_overview_response(config) -> ChannelsOverviewResponse:
     feishu_cfg = dict(channel_configs.get("feishu") or {})
     weixin_cfg = dict(channel_configs.get("weixin") or {})
     wecom_cfg = dict(channel_configs.get("wecom") or {})
-    bots = _normalize_dingtalk_bots_from_config(dingtalk_cfg)
+    bots = _normalize_dingtalk_bots_from_config(
+        dingtalk_cfg,
+        board_recognition_enabled=bool(getattr(config.board_recognition, "enabled", False)),
+    )
     feishu_bots = _normalize_feishu_bots_from_config(feishu_cfg)
     weixin_bots = _normalize_weixin_bots_from_config(weixin_cfg)
     wecom_bots = _normalize_wecom_bots_from_config(wecom_cfg)
@@ -913,7 +943,10 @@ async def create_dingtalk_bot(
         )
     config = load_gateway_config(runtime.workspace)
     dingtalk_cfg = dict((config.channel_configs or {}).get("dingtalk") or {})
-    bots = _normalize_dingtalk_bots_from_config(dingtalk_cfg)
+    bots = _normalize_dingtalk_bots_from_config(
+        dingtalk_cfg,
+        board_recognition_enabled=bool(getattr(config.board_recognition, "enabled", False)),
+    )
     if any(str(b.get("name") or "").strip() == bot_name for b in bots):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -948,7 +981,10 @@ async def update_dingtalk_bot(
     target_name = _validate_bot_name(body.name)
     config = load_gateway_config(runtime.workspace)
     dingtalk_cfg = dict((config.channel_configs or {}).get("dingtalk") or {})
-    bots = _normalize_dingtalk_bots_from_config(dingtalk_cfg)
+    bots = _normalize_dingtalk_bots_from_config(
+        dingtalk_cfg,
+        board_recognition_enabled=bool(getattr(config.board_recognition, "enabled", False)),
+    )
 
     match_idx = next(
         (i for i, b in enumerate(bots) if str(b.get("name") or "").strip() == bot_name),
@@ -999,7 +1035,10 @@ async def delete_dingtalk_bot(
     """删除指定钉钉机器人配置。"""
     config = load_gateway_config(runtime.workspace)
     dingtalk_cfg = dict((config.channel_configs or {}).get("dingtalk") or {})
-    bots = _normalize_dingtalk_bots_from_config(dingtalk_cfg)
+    bots = _normalize_dingtalk_bots_from_config(
+        dingtalk_cfg,
+        board_recognition_enabled=bool(getattr(config.board_recognition, "enabled", False)),
+    )
     remaining = [b for b in bots if str(b.get("name") or "").strip() != bot_name]
     if len(remaining) == len(bots):
         raise HTTPException(
@@ -1018,7 +1057,10 @@ async def test_dingtalk_bot_connection(
     """测试已保存钉钉机器人的凭证连通性。"""
     config = load_gateway_config(runtime.workspace)
     dingtalk_cfg = dict((config.channel_configs or {}).get("dingtalk") or {})
-    bots = _normalize_dingtalk_bots_from_config(dingtalk_cfg)
+    bots = _normalize_dingtalk_bots_from_config(
+        dingtalk_cfg,
+        board_recognition_enabled=bool(getattr(config.board_recognition, "enabled", False)),
+    )
     bot = next(
         (b for b in bots if str(b.get("name") or "").strip() == bot_name),
         None,
@@ -1045,7 +1087,10 @@ async def probe_dingtalk_draft(
     if not secret and body.bot_name:
         config = load_gateway_config(runtime.workspace)
         dingtalk_cfg = dict((config.channel_configs or {}).get("dingtalk") or {})
-        bots = _normalize_dingtalk_bots_from_config(dingtalk_cfg)
+        bots = _normalize_dingtalk_bots_from_config(
+        dingtalk_cfg,
+        board_recognition_enabled=bool(getattr(config.board_recognition, "enabled", False)),
+    )
         existing = next(
             (b for b in bots if str(b.get("name") or "").strip() == body.bot_name.strip()),
             None,
@@ -1175,7 +1220,10 @@ async def poll_dingtalk_qrcode(
 
         config = load_gateway_config(runtime.workspace)
         dingtalk_cfg = dict((config.channel_configs or {}).get("dingtalk") or {})
-        bots = _normalize_dingtalk_bots_from_config(dingtalk_cfg)
+        bots = _normalize_dingtalk_bots_from_config(
+        dingtalk_cfg,
+        board_recognition_enabled=bool(getattr(config.board_recognition, "enabled", False)),
+    )
         existing_names = {str(b.get("name") or "").strip() for b in bots}
         bot_name = _choose_auto_bot_name(existing_names, preferred_name, default_agent)
 
@@ -2216,3 +2264,25 @@ async def poll_wecom_qrcode(
         wecom_resp = _wecom_dict_to_response(new_wecom_bot, channel_enabled=True)
         session.completed_wecom = wecom_resp
         return WecomQrPollResponse(status="success", wecom=wecom_resp)
+
+
+@router.put(
+    "/preferences",
+    response_model=ChannelsOverviewResponse,
+    dependencies=[Depends(require_agent_admin)],
+)
+async def update_channel_preferences(
+    body: ChannelPreferencesUpdateRequest,
+    runtime: Annotated[_RuntimeState, Depends(get_runtime)],
+) -> ChannelsOverviewResponse:
+    """更新消息通道的思考状态提示（send_progress）与工具执行动态（send_tool_hints）开关。"""
+    config = load_gateway_config(runtime.workspace)
+    updated = config.model_copy(
+        update={
+            "send_progress": bool(body.send_progress),
+            "send_tool_hints": bool(body.send_tool_hints),
+        }
+    )
+    save_gateway_config(updated, runtime.workspace)
+    _trigger_gateway_channels_reload(runtime.workspace)
+    return _build_overview_response(updated)

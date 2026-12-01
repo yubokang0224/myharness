@@ -13,6 +13,8 @@ class InvocationSummary(BaseModel):
     agent_name: str | None = None
     channel: str = "api"
     platform: str = "api"
+    sender_id: str | None = None
+    sender_name: str | None = None
     model: str = ""
     status: str = "completed"
     request_content: str | None = None

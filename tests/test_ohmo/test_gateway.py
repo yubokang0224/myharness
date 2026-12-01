@@ -3167,3 +3167,106 @@ async def test_runtime_pool_stream_message_handles_plugin_command_submit_prompt(
 
     assert submitted == ["plugin expanded prompt"]
     assert updates[-1].text == "plugin-done"
+
+
+@pytest.mark.asyncio
+async def test_dingtalk_invocations_persist_and_backfill_sender_identity(tmp_path):
+    from ohmo.gateway.routers.invocations import get_invocation, list_invocations
+    from ohmo.session_storage import save_invocation_record
+
+    workspace = tmp_path / ".ohmo-home"
+    initialize_workspace(workspace)
+
+    # 1. 模拟升级前已存在的历史钉钉会话快照与未写发送人的历史调用记录
+    save_session_snapshot(
+        cwd=tmp_path,
+        workspace=workspace,
+        model="gpt-5.4",
+        system_prompt="system",
+        messages=[ConversationMessage.from_user_text("历史钉钉提问")],
+        usage=UsageSnapshot(),
+        session_id="legacy-dt-sess",
+        session_key="dingtalk:ops-bot:生产助手:staff01:staff01",
+        agent_name="生产助手",
+        channel="dingtalk",
+        platform="dingtalk",
+        sender_id="staff01",
+        sender_name="张三",
+    )
+    legacy_inv_path = save_invocation_record(
+        cwd=tmp_path,
+        workspace=workspace,
+        model="gpt-5.4",
+        system_prompt="",
+        messages=[],
+        usage=UsageSnapshot(input_tokens=10, output_tokens=20),
+        session_id="legacy-dt-sess",
+        agent_name="生产助手",
+        channel="dingtalk",
+        platform="dingtalk",
+        request_content="历史钉钉提问",
+        response_text="历史回复",
+    )
+    legacy_inv_id = legacy_inv_path.stem.removeprefix("invocation-")
+
+    # 2. 模拟新产生的带发送人信息的钉钉调用记录
+    save_invocation_record(
+        cwd=tmp_path,
+        workspace=workspace,
+        model="gpt-5.4",
+        system_prompt="",
+        messages=[],
+        usage=UsageSnapshot(input_tokens=12, output_tokens=24),
+        session_id="new-dt-sess",
+        agent_name="生产助手",
+        channel="dingtalk",
+        platform="dingtalk",
+        sender_id="staff02",
+        sender_name="李四",
+        request_content="最新钉钉提问",
+        response_text="最新回复",
+    )
+
+    runtime_stub = SimpleNamespace(workspace=workspace)
+    page = await list_invocations(
+        _user={"sub": "admin"},
+        runtime=runtime_stub,
+        page=1,
+        page_size=20,
+        limit=None,
+        agent_name=None,
+        channel="dingtalk",
+        sender=None,
+        status_filter=None,
+        start_at=None,
+        end_at=None,
+    )
+    assert page.total == 2
+    by_sender = {item.sender_name: item.sender_id for item in page.items}
+    assert by_sender == {"张三": "staff01", "李四": "staff02"}
+
+    # 3. 支持按钉钉用户名过滤调用记录
+    filtered = await list_invocations(
+        _user={"sub": "admin"},
+        runtime=runtime_stub,
+        page=1,
+        page_size=20,
+        limit=None,
+        agent_name=None,
+        channel="dingtalk",
+        sender="张三",
+        status_filter=None,
+        start_at=None,
+        end_at=None,
+    )
+    assert filtered.total == 1
+    assert filtered.items[0].sender_name == "张三"
+
+    # 4. 详情接口同样能为历史调用记录回填发送人信息
+    detail = await get_invocation(
+        invocation_id=legacy_inv_id,
+        _user={"sub": "admin"},
+        runtime=runtime_stub,
+    )
+    assert detail.sender_name == "张三"
+    assert detail.sender_id == "staff01"

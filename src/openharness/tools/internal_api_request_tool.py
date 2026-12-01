@@ -9,7 +9,7 @@ from typing import Any, Literal
 from urllib.parse import quote, unquote, urljoin, urlsplit, parse_qsl
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from openharness.config.settings import load_settings
 from openharness.tools.base import BaseTool, ToolExecutionContext, ToolResult
@@ -19,6 +19,16 @@ from openharness.utils.internal_api_auth import (
     resolve_agent_api_base_url,
     resolve_hsjm_user_token,
     resolve_internal_api_url,
+)
+from openharness.utils.mes_agent_auth import (
+    acquire_mes_agent_token,
+    invalidate_mes_token,
+    is_mes_mutating_url,
+    is_mes_readonly_request,
+    is_mes_target_url,
+    resolve_mes_base_url,
+    resolve_mes_credentials_for_context,
+    should_override_mes_authorization,
 )
 from openharness.utils.network_guard import NetworkGuardError, validate_http_url
 
@@ -39,14 +49,31 @@ class InternalApiRequestInput(BaseModel):
     timeout: float = Field(default=30.0, ge=1.0, le=120.0)
     max_chars: int = Field(default=12000, ge=500, le=50000)
 
+    @field_validator("params", "headers", mode="before")
+    @classmethod
+    def _parse_json_mapping(cls, value: Any) -> Any:
+        """兼容部分大模型将 params 或 headers 序列化为 JSON 字符串传入的情况。"""
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, dict):
+                    return parsed
+            except ValueError:
+                pass
+        return value
+
 
 class InternalApiRequestTool(BaseTool):
     """Call an HTTP API, adding the current HSJM token only for allowlisted origins."""
 
     name = "internal_api_request"
     description = (
-        "Call an HTTP API. Relative /agent/api paths use internal_api.agent_api_base_url; "
-        "other relative paths use internal_api.base_url. "
+        "Call an HTTP API. Relative /mes-api paths target the configured MES system and "
+        "automatically attach the active digital employee's MES role token; relative /agent/api "
+        "paths use internal_api.agent_api_base_url; other relative paths use internal_api.base_url. "
         "Allowlisted internal origins automatically receive the current user's Bearer token; "
         "other URLs are requested without that token."
     )
@@ -118,7 +145,7 @@ class InternalApiRequestTool(BaseTool):
                 timeout=arguments.timeout,
                 metadata=context.metadata,
             )
-        except (httpx.HTTPError, NetworkGuardError) as exc:
+        except (httpx.HTTPError, NetworkGuardError, ValueError) as exc:
             return ToolResult(output=f"internal_api_request failed: {exc}", is_error=True)
 
         content_type = response.headers.get("content-type", "")
@@ -137,8 +164,13 @@ class InternalApiRequestTool(BaseTool):
         )
 
     def is_read_only(self, arguments: BaseModel) -> bool:
-        method = getattr(arguments, "method", "GET")
-        return str(method).upper() == "GET"
+        method = str(getattr(arguments, "method", "GET") or "GET").upper()
+        raw_url = str(getattr(arguments, "url", "") or "").strip()
+        if raw_url and is_mes_target_url(raw_url):
+            if is_mes_mutating_url(raw_url):
+                return False
+            return is_mes_readonly_request(method, raw_url)
+        return method == "GET"
 
 
 async def _execute_production_issue(arguments: InternalApiRequestInput,
@@ -206,6 +238,25 @@ async def _request_with_auth_per_redirect(
                 headers,
                 metadata=metadata,
             )
+            mes_creds = None
+            mes_token_used = None
+            mes_base = ""
+            if is_mes_target_url(request_url):
+                mes_base = resolve_mes_base_url()
+                mes_creds = resolve_mes_credentials_for_context(metadata)
+                if mes_base and mes_creds and should_override_mes_authorization(headers):
+                    for key in list(request_headers):
+                        if key.lower() in {"authorization", "accept-login-type"}:
+                            request_headers.pop(key, None)
+                    mes_token_used, login_type = await acquire_mes_agent_token(
+                        client,
+                        mes_base_url=mes_base,
+                        creds=mes_creds,
+                    )
+                    request_headers["Authorization"] = f"Bearer {mes_token_used}"
+                    request_headers["Accept-Login-Type"] = login_type
+                    attached = True
+
             auth_attached_any = auth_attached_any or attached
             response = await client.request(
                 method,
@@ -214,6 +265,28 @@ async def _request_with_auth_per_redirect(
                 headers=request_headers,
                 json=json_body,
             )
+            if (
+                response.status_code == 401
+                and mes_base
+                and mes_creds is not None
+                and mes_token_used is not None
+            ):
+                # 制造执行系统会话令牌过期或被重置时自动刷新重登一次
+                invalidate_mes_token(mes_base, mes_creds, mes_token_used)
+                refreshed_token, login_type = await acquire_mes_agent_token(
+                    client,
+                    mes_base_url=mes_base,
+                    creds=mes_creds,
+                )
+                request_headers["Authorization"] = f"Bearer {refreshed_token}"
+                request_headers["Accept-Login-Type"] = login_type
+                response = await client.request(
+                    method,
+                    request_url,
+                    params=current_params,
+                    headers=request_headers,
+                    json=json_body,
+                )
             if not response.has_redirect_location:
                 return response, auth_attached_any
             location = response.headers.get("location")

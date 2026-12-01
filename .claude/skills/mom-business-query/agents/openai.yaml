@@ -1,4 +1,4 @@
-interface:
-  display_name: "MOM Business Query"
-  short_description: "Query MOM/MES business data safely"
-  default_prompt: "��ѯ MOM/MES ��Ŀ����Ա�����ϡ��������������ݲ����ɷ�����"
+﻿interface:
+  display_name: "制造业务全模块查询技能包"
+  short_description: "覆盖项目、物料、采购发票、仓储、BOM变更、制造工单、质检、人力报工、人事考勤与审批组织十大模块只读查询"
+  default_prompt: "查询制造执行系统十大业务模块数据并生成准确分析。"

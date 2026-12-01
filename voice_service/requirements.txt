@@ -1,0 +1,8 @@
+pipecat-ai[silero,websocket]==1.17.0
+sherpa-onnx==2.0.3
+httpx
+fastapi
+uvicorn
+# SeACo-Paraformer 识别（默认引擎）；PyTorch 需从 CPU 源安装：
+#   pip install torch==2.9.1 torchaudio==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+funasr==1.4.1

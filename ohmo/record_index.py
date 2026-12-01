@@ -49,7 +49,9 @@ CREATE TABLE IF NOT EXISTS invocations (
     output_tokens INTEGER NOT NULL,
     owner_source TEXT,
     owner_subject TEXT,
-    owner_account TEXT
+    owner_account TEXT,
+    sender_id TEXT,
+    sender_name TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_invocations_created_at
@@ -99,6 +101,11 @@ _OWNER_COLUMNS = (
     ("owner_account", "TEXT"),
 )
 
+_INVOCATION_SENDER_COLUMNS = (
+    ("sender_id", "TEXT"),
+    ("sender_name", "TEXT"),
+)
+
 
 def _migrate_owner_columns(connection: sqlite3.Connection) -> None:
     """Add ownership columns to databases created before the MES integration.
@@ -115,6 +122,10 @@ def _migrate_owner_columns(connection: sqlite3.Connection) -> None:
         for name, column_type in _OWNER_COLUMNS:
             if name not in existing:
                 connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {column_type}")
+        if table == "invocations":
+            for name, column_type in _INVOCATION_SENDER_COLUMNS:
+                if name not in existing:
+                    connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {column_type}")
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_sessions_owner_created_at "
         "ON sessions(owner_source, owner_subject, created_at DESC)"
@@ -226,8 +237,9 @@ def _upsert_invocation(
             invocation_id, source_path, session_id, agent_name, channel, platform,
             model, status, request_content, response_text, error, created_at,
             message_count, tool_call_count, trace_id, duration_ms,
-            input_tokens, output_tokens, owner_source, owner_subject, owner_account
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            input_tokens, output_tokens, owner_source, owner_subject, owner_account,
+            sender_id, sender_name
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(invocation_id) DO UPDATE SET
             source_path = excluded.source_path,
             session_id = excluded.session_id,
@@ -248,7 +260,9 @@ def _upsert_invocation(
             output_tokens = excluded.output_tokens,
             owner_source = excluded.owner_source,
             owner_subject = excluded.owner_subject,
-            owner_account = excluded.owner_account
+            owner_account = excluded.owner_account,
+            sender_id = COALESCE(excluded.sender_id, invocations.sender_id),
+            sender_name = COALESCE(excluded.sender_name, invocations.sender_name)
         """,
         (
             invocation_id,
@@ -272,6 +286,8 @@ def _upsert_invocation(
             data.get("owner_source"),
             data.get("owner_subject"),
             data.get("owner_account"),
+            data.get("sender_id"),
+            data.get("sender_name"),
         ),
     )
 
@@ -424,12 +440,21 @@ def _invocation_filters(
     status: str | None,
     start_at: float | None,
     end_at: float | None,
+    channel: str | None = None,
+    sender: str | None = None,
 ) -> tuple[str, list[object]]:
     sql = " WHERE 1 = 1"
     params: list[object] = []
     agent_sql, agent_params = _agent_filter_sql(agent_name)
     sql += agent_sql
     params.extend(agent_params)
+    if channel:
+        sql += " AND channel = ?"
+        params.append(channel)
+    if sender and sender.strip():
+        keyword = f"%{sender.strip().lower()}%"
+        sql += " AND (LOWER(COALESCE(sender_name, '')) LIKE ? OR LOWER(COALESCE(sender_id, '')) LIKE ?)"
+        params.extend([keyword, keyword])
     if status:
         sql += " AND status = ?"
         params.append(status)
@@ -445,11 +470,17 @@ def _invocation_filters(
 _COMBINED_INVOCATIONS = """
 WITH combined AS (
     SELECT
-        invocation_id, session_id, agent_name, channel, platform, model,
-        status, request_content, response_text, error, created_at,
-        message_count, tool_call_count, trace_id, duration_ms,
-        input_tokens, output_tokens, owner_source, owner_subject, owner_account
+        invocations.invocation_id, invocations.session_id, invocations.agent_name,
+        invocations.channel, invocations.platform, invocations.model,
+        invocations.status, invocations.request_content, invocations.response_text,
+        invocations.error, invocations.created_at,
+        invocations.message_count, invocations.tool_call_count, invocations.trace_id,
+        invocations.duration_ms, invocations.input_tokens, invocations.output_tokens,
+        invocations.owner_source, invocations.owner_subject, invocations.owner_account,
+        COALESCE(NULLIF(invocations.sender_id, ''), s.sender_id) AS sender_id,
+        COALESCE(NULLIF(invocations.sender_name, ''), s.sender_name) AS sender_name
     FROM invocations
+    LEFT JOIN sessions AS s ON invocations.session_id = s.session_id
     UNION ALL
     SELECT
         'session-' || sessions.session_id AS invocation_id,
@@ -471,7 +502,9 @@ WITH combined AS (
         sessions.output_tokens,
         sessions.owner_source,
         sessions.owner_subject,
-        sessions.owner_account
+        sessions.owner_account,
+        sessions.sender_id,
+        sessions.sender_name
     FROM sessions
     WHERE sessions.channel = 'api'
       AND NOT EXISTS (
@@ -490,10 +523,14 @@ def list_invocations(
     status: str | None,
     start_at: float | None,
     end_at: float | None,
+    channel: str | None = None,
+    sender: str | None = None,
 ) -> list[dict[str, Any]]:
     ensure_index(workspace)
     where_sql, params = _invocation_filters(
         agent_name=agent_name,
+        channel=channel,
+        sender=sender,
         status=status,
         start_at=start_at,
         end_at=end_at,
@@ -516,10 +553,14 @@ def count_invocations(
     status: str | None,
     start_at: float | None,
     end_at: float | None,
+    channel: str | None = None,
+    sender: str | None = None,
 ) -> int:
     ensure_index(workspace)
     where_sql, params = _invocation_filters(
         agent_name=agent_name,
+        channel=channel,
+        sender=sender,
         status=status,
         start_at=start_at,
         end_at=end_at,

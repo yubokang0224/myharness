@@ -51,6 +51,10 @@ def resolve_internal_api_url(url: str, settings: Settings | None = None) -> str:
         return raw
 
     resolved_settings = settings or load_settings()
+    if _is_mes_api_path(raw):
+        from openharness.utils.mes_agent_auth import resolve_mes_url
+
+        return resolve_mes_url(raw, resolved_settings)
     if _is_agent_api_path(raw):
         base_url = resolve_agent_api_base_url(resolved_settings)
         relative_path = _agent_api_relative_path(raw, base_url)
@@ -84,6 +88,11 @@ def is_internal_api_url(url: str, settings: Settings | None = None) -> bool:
         if origin is not None
     }
     return target_origin in allowlist
+
+
+def _is_mes_api_path(url: str) -> bool:
+    path = _decoded_path(url).lower()
+    return path == "/mes-api" or path.startswith("/mes-api/")
 
 
 def _is_agent_api_path(url: str) -> bool:

@@ -202,6 +202,8 @@ def save_invocation_record(
     owner_source: str | None = None,
     owner_subject: str | None = None,
     owner_account: str | None = None,
+    sender_id: str | None = None,
+    sender_name: str | None = None,
 ) -> Path:
     """Persist a non-conversation API invocation record."""
     invocation_dir = get_invocation_dir(workspace)
@@ -215,6 +217,8 @@ def save_invocation_record(
         "agent_name": agent_name,
         "channel": channel,
         "platform": platform,
+        "sender_id": sender_id,
+        "sender_name": sender_name,
         "cwd": str(Path(cwd).resolve()),
         "model": model,
         "system_prompt": system_prompt,
@@ -245,12 +249,48 @@ def save_invocation_record(
     return path
 
 
+def _resolve_invocation_sender_from_session(
+    workspace: str | Path | None,
+    session_id: object,
+) -> tuple[str | None, str | None]:
+    """当历史调用记录未写入发送人字段时，从关联的会话文件中兜底提取发送人编号与姓名。"""
+    if not session_id:
+        return None, None
+    session_path = get_session_dir(workspace) / f"session-{str(session_id)}.json"
+    if not session_path.exists():
+        return None, None
+    try:
+        session_data = json.loads(session_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None, None
+    remote = _remote_metadata_from_session_key(session_data.get("session_key"))
+    sender_id = session_data.get("sender_id") or remote.get("sender_id")
+    sender_name = session_data.get("sender_name")
+    return (
+        str(sender_id) if sender_id else None,
+        str(sender_name) if sender_name else None,
+    )
+
+
+def _matches_sender_filter(
+    sender_id: object,
+    sender_name: object,
+    sender_query: str | None,
+) -> bool:
+    if not sender_query or not sender_query.strip():
+        return True
+    kw = sender_query.strip().lower()
+    return kw in str(sender_name or "").lower() or kw in str(sender_id or "").lower()
+
+
 def _list_invocation_records_from_files(
     workspace: str | Path | None = None,
     *,
     limit: int = 50,
     offset: int = 0,
     agent_name: str | None = None,
+    channel: str | None = None,
+    sender: str | None = None,
     status: str | None = None,
     start_at: float | None = None,
     end_at: float | None = None,
@@ -266,6 +306,9 @@ def _list_invocation_records_from_files(
             data = json.loads(path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             continue
+        record_channel = data.get("channel") or "api"
+        if channel and record_channel != channel:
+            continue
         if not matches_agent_filter(data.get("agent_name"), agent_name):
             continue
         if status and (data.get("status") or "") != status:
@@ -276,6 +319,14 @@ def _list_invocation_records_from_files(
         if end_at is not None and created_at > end_at:
             continue
         session_id = data.get("session_id")
+        sender_id = data.get("sender_id")
+        sender_name = data.get("sender_name")
+        if (not sender_id or not sender_name) and session_id:
+            fb_id, fb_name = _resolve_invocation_sender_from_session(workspace, session_id)
+            sender_id = sender_id or fb_id
+            sender_name = sender_name or fb_name
+        if not _matches_sender_filter(sender_id, sender_name, sender):
+            continue
         if session_id:
             seen_session_ids.add(str(session_id))
         records.append(
@@ -283,8 +334,10 @@ def _list_invocation_records_from_files(
                 "invocation_id": data.get("invocation_id") or path.stem.removeprefix("invocation-"),
                 "session_id": session_id,
                 "agent_name": data.get("agent_name"),
-                "channel": data.get("channel") or "api",
-                "platform": data.get("platform") or data.get("channel") or "api",
+                "channel": record_channel,
+                "platform": data.get("platform") or record_channel,
+                "sender_id": sender_id,
+                "sender_name": sender_name,
                 "model": data.get("model") or "",
                 "status": data.get("status") or "completed",
                 "request_content": data.get("request_content"),
@@ -300,7 +353,7 @@ def _list_invocation_records_from_files(
         )
         if len(records) >= max_needed:
             break
-    if len(records) < max_needed:
+    if len(records) < max_needed and (not channel or channel == "api"):
         session_dir = get_session_dir(workspace)
         for path in sorted(session_dir.glob("session-*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
             try:
@@ -313,6 +366,10 @@ def _list_invocation_records_from_files(
             if session_id in seen_session_ids:
                 continue
             if not matches_agent_filter(data.get("agent_name"), agent_name):
+                continue
+            sender_id = data.get("sender_id")
+            sender_name = data.get("sender_name")
+            if not _matches_sender_filter(sender_id, sender_name, sender):
                 continue
             fallback_status = "completed" if data.get("messages") else "created"
             if status and fallback_status != status:
@@ -339,6 +396,8 @@ def _list_invocation_records_from_files(
                     "agent_name": data.get("agent_name"),
                     "channel": "api",
                     "platform": data.get("platform") or "api",
+                    "sender_id": sender_id,
+                    "sender_name": sender_name,
                     "model": data.get("model") or "",
                     "status": fallback_status,
                     "request_content": data.get("summary"),
@@ -362,6 +421,8 @@ def list_invocation_records(
     limit: int = 50,
     offset: int = 0,
     agent_name: str | None = None,
+    channel: str | None = None,
+    sender: str | None = None,
     status: str | None = None,
     start_at: float | None = None,
     end_at: float | None = None,
@@ -373,6 +434,8 @@ def list_invocation_records(
             limit=limit,
             offset=offset,
             agent_name=agent_name,
+            channel=channel,
+            sender=sender,
             status=status,
             start_at=start_at,
             end_at=end_at,
@@ -384,6 +447,8 @@ def list_invocation_records(
             limit=limit,
             offset=offset,
             agent_name=agent_name,
+            channel=channel,
+            sender=sender,
             status=status,
             start_at=start_at,
             end_at=end_at,
@@ -394,6 +459,8 @@ def count_invocation_records(
     workspace: str | Path | None = None,
     *,
     agent_name: str | None = None,
+    channel: str | None = None,
+    sender: str | None = None,
     status: str | None = None,
     start_at: float | None = None,
     end_at: float | None = None,
@@ -403,6 +470,8 @@ def count_invocation_records(
         return record_index.count_invocations(
             workspace,
             agent_name=agent_name,
+            channel=channel,
+            sender=sender,
             status=status,
             start_at=start_at,
             end_at=end_at,
@@ -415,6 +484,8 @@ def count_invocation_records(
                 limit=1_000_000,
                 offset=0,
                 agent_name=agent_name,
+                channel=channel,
+                sender=sender,
                 status=status,
                 start_at=start_at,
                 end_at=end_at,
@@ -451,9 +522,16 @@ def load_invocation_record(workspace: str | Path | None, invocation_id: str) -> 
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        record = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return None
+    if isinstance(record, dict) and (not record.get("sender_id") or not record.get("sender_name")):
+        fb_id, fb_name = _resolve_invocation_sender_from_session(workspace, record.get("session_id"))
+        if fb_id and not record.get("sender_id"):
+            record["sender_id"] = fb_id
+        if fb_name and not record.get("sender_name"):
+            record["sender_name"] = fb_name
+    return record
 
 
 def load_latest(workspace: str | Path | None = None) -> dict[str, Any] | None:

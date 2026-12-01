@@ -1,90 +1,44 @@
-# Material, Procurement, Inventory, And Arrival Queries
+# 模块二：标准物料档案、需求计划、历史价格台账与价格异常监控
 
-Use this reference for procurement requirements, purchase details, material risks, inventory, arrival rates, issued materials, and project material completion.
+调用前请遵守 `common.md` 的 `/mes-api` 规范。
 
-Load `common.md` before calling APIs.
+## 1. 标准物料主档案、分类、匹配与起订量
 
-## Procurement Requirements
-
-| Endpoint | Method | Use |
+| 接口路径 | 方法 | 用途与常用筛选参数 |
 | --- | --- | --- |
-| `/RequirementsPlanning/QueryProcurementRequirementList` | POST | Query procurement requirements without paging. Body includes `DeliveryNoteType`, `ContractNos` or `MaterialCodes`, `CompanyCode`, fuzzy matching options. |
-| `/RequirementsPlanning/GetPageList` | GET | Procurement requirement arrival-rate view, paged. |
-| `/RequirementsPlanning/GetListPaged` | GET | Procurement requirements paged raw data. |
-| `/RequirementsPlanning/GetProjectOrderCompletionRateList` | GET | Project order completion rate. Query: `OrderCompletionRateConditionDTO`. |
-| `/RequirementsPlanning/GetClaimerOrderCompletionRateList` | GET | Claimer order completion rate. Query: `ClaimerOrderCompletionRateView`. |
-| `/RequirementsPlanning/GetSpecification` | GET | Specification list by `contractNo`. |
-| `/RequirementsPlanning/ExecuteQuery` | POST | Query materials allowed for stock-in. Body: `ExecuteQueryDTO`. |
+| `/mes-api/StandardMaterials/GetListPaged` | GET | 标准物料主档案库分页查询（`page`, `limit`, `MaterialCode`, `MaterialName`, `Specification`, `MaterialCategoryName`, `ShortName`, `Keyword`）。 |
+| `/mes-api/StandardMaterials/GetMaterialCode` | GET | 按 `materialCode` 精确获取标准物料信息。 |
+| `/mes-api/MaterialCategory/GetListPaged` | GET | 物料分类字典分页列表。 |
+| `/mes-api/StandardMaterialMatchHead/GetListPaged` | GET | 标准物料匹配批次表头分页查询。 |
+| `/mes-api/StandardMaterialMatch/GetListPaged` | GET | 标准件物料匹配明细分页查询（禁止调用写接口 `Match`）。 |
+| `/mes-api/MinPurchaseQty/GetListPaged` | GET | 物料最小起订量配置分页查询（支持 `MaterialCode`）。 |
+| `/mes-api/KingDeeUnit/GetListPaged` | GET | 金蝶标准计量单位字典查询。 |
 
-Procurement requirement body example:
+## 2. 物料需求计划、需求来源与异常物料
 
-```json
-{
-  "DeliveryNoteType": 0,
-  "ContractNos": ["HSJM20260206-133"],
-  "CompanyCode": "C001",
-  "EnableFuzzyMatching": false,
-  "RecentDays": 30,
-  "SimilarityThreshold": 3
-}
-```
-
-Use `DeliveryNoteType=0` with `ContractNos` for non-self-made items. Use `DeliveryNoteType=1` with `MaterialCodes` for self-made items.
-
-## Inventory And Arrival Rate
-
-| Endpoint | Method | Use |
+| 接口路径 | 方法 | 用途与常用筛选参数 |
 | --- | --- | --- |
-| `/InventoryBalance/GetListPaged` | GET | Inventory balance paged list. |
-| `/InventoryBalance/GetKingDeeInventory` | POST | Kingdee inventory query. |
-| `/MaterialArrivalRate/GetListPaged` | GET | Material arrival rate paged list. |
-| `/MaterialArrivalRate/GetArrivalRateStatisticsCharts` | POST | Material arrival rate chart. Body: `MaterialArrivalRateConditionDTO`. |
-| `/PlanArrivalRate/GetListPaged` | GET | Plan arrival rate paged list. |
-| `/PlanArrivalRate/GetArrivalRateStatisticsCharts` | POST | Plan arrival rate chart. Body: `PlanArrivalRateConditionDTO`. |
-| `/ArrivalRateStatistics/GetListPaged` | GET | Arrival rate statistics paged list. |
-| `/ArrivalRateStatistics/GetArrivalRateStatisticsCharts` | POST | Arrival rate statistics chart. Body: `ArrivalRateStatisticsConditionDTO`. |
-| `/MaterialCostReductionRate/GetListPaged` | GET | Material cost reduction rate paged list. |
-| `/MaterialHistoricalPriceLedger/GetListPaged` | GET | Historical material price ledger paged list. |
+| `/mes-api/RequirementsPlanning/GetListPaged` | GET | 物料需求计划原始分页列表（`page`, `limit`, `ProjectCode`, `MaterialCode`, `MaterialName`, `Specification`, `PurchasingAgent`, `ContractNo`, `IsUrgency`, `IsProcurementOverdue`）。 |
+| `/mes-api/RequirementsPlanning/GetPageList` | GET | 物料需求计划到货率业务视图分页查询（参数同上）。 |
+| `/mes-api/RequirementsPlanning/QueryProcurementRequirementList` | POST | 按合同号或物料编码核对采购需求（请求体含 `DeliveryNoteType`, `ContractNos` 或 `MaterialCodes`, `CompanyCode`）。 |
+| `/mes-api/RequirementsPlanning/GetProjectOrderCompletionRateList` | GET | 项目订单齐套/完成率统计列表。 |
+| `/mes-api/RequirementsPlanning/GetClaimerOrderCompletionRateList` | GET | 认领人/采购员订单完成率统计。 |
+| `/mes-api/RequestSource/GetListPaged` | GET | 物料需求来源分页列表（支持 `ProjectCode`, `MaterialCode`）。 |
+| `/mes-api/RequestSource/GetListPage` | GET | 物料需求来源业务视图分页查询。 |
+| `/mes-api/RequestSource/GetAbnormalMaterialsList` | GET | 异常物料列表查询（超计划、无计划、超收、未收等）。 |
+| `/mes-api/RequestSource/GetListPageByNoPlan` | GET | 无计划物料分页列表。 |
+| `/mes-api/RequestSource/GetListPageByNoReceiptList` | GET | 未收货物料分页列表。 |
+| `/mes-api/RequestSource/GetProjectArrivalRate` | GET | 项目物料到货率汇总。 |
 
-## Request Source And Abnormal Materials
+## 3. 物料历史价格台账、降本率与价格异常智能监控
 
-| Endpoint | Method | Use |
+| 接口路径 | 方法 | 用途与常用筛选参数 |
 | --- | --- | --- |
-| `/RequestSource/GetTreeList` | GET | Requirement source tree. |
-| `/RequestSource/GetTreeListOverDelivery` | GET | Over-delivery source tree. |
-| `/RequestSource/GetListPaged` | GET | Requirement source paged list. |
-| `/RequestSource/GetListPage` | GET | Requirement source business paged view. |
-| `/RequestSource/GetListPageByParentId` | GET | Requirement source by parent. |
-| `/RequestSource/GetListPageByExcessReceipt` | GET | Excess receipt list. |
-| `/RequestSource/GetListPageByNoPlan` | GET | No-plan material list. |
-| `/RequestSource/GetListPageByExcessPlan` | GET | Excess-plan material list. |
-| `/RequestSource/GetListPageByNoReceiptList` | GET | No-receipt list. |
-| `/RequestSource/GetAbnormalMaterialsList` | GET | Abnormal materials list. |
-| `/RequestSource/GetProjectArrivalRate` | GET | Project arrival rate. |
-| `/RequestSource/GetLeftTreetList` | GET | Left tree list for material analysis. |
-
-## Issued Materials And Purchase Details
-
-| Endpoint | Method | Use |
-| --- | --- | --- |
-| `/DistributeRecord/GetListPaged` | GET | Distribution/issued material records. |
-| `/DistributeRecord/GetMaterial` | GET | Material info from distribution records. |
-| `/DistributeRecord/GetTaskInfo` | GET | Task info for distribution. |
-| `/DistributeRecord/GetIssuedMaterialPageList` | GET | Issued material paged list. |
-| `/DistributeRecord/GetTreetList` | POST | Distribution tree. Body: `ProjectLineBodyConditionDTO`. |
-| `/DistributeRecord/GetRightTreetList` | POST | Right tree/project material tree. Body: `ProjectLineBodyConditionDTO`. |
-| `/DistributeRecord/GetMaterialDetailView` | GET | Material detail view. |
-| `/DistributeRecord/GetProjectCompletionRate` | GET | Project material completion rate. |
-| `/ProcurementRequestDetail/GetListPaged` | GET | Procurement request detail paged list. |
-| `/AssistRequestDetail/GetListPaged` | GET | Assist/outsource request detail paged list. |
-| `/PurchaseReceiptDetail/GetListPaged` | GET | Purchase receipt detail paged list. |
-| `/ReceiptDetail/GetListPaged` | GET | Receipt detail paged list. |
-| `/PODetail/GetListPaged` | GET | Purchase order detail paged list. |
-| `/UrgencyBills/GetListPaged` | GET | Urgency bill paged list. |
-| `/StockInLog/GetListPaged` | GET | Stock-in log paged list. |
-
-## Query Notes
-
-- For material risk reports, combine procurement requirements, abnormal materials, no-plan/no-receipt lists, arrival rate charts, and inventory.
-- Use contract number for customer/project-linked procurement questions and material code for item-level questions.
-- Avoid `SetArrivalRateStatistics`, `CalculateArrivalRateStatistics`, `PlanArrivalRateStatistics`, `AutoMaterialPushDown`, `ManualMaterialPushDown`, and notice routes.
+| `/mes-api/MaterialHistoricalPriceLedger/GetListPaged` | GET | 物料历史采购价格台账分页查询（`page`, `limit`, `MaterialCode`, `MaterialId`, `EffectiveDateStart`, `EffectiveDateEnd`）。 |
+| `/mes-api/MaterialCostReductionRate/GetListPaged` | GET | 物料降本率统计分页列表。 |
+| `/mes-api/MaterialPriceAnomaly/GetSummary` | GET | 采购价格异常检测统计概览（总检测条数、异常条数、待确认条数、正常条数等）。 |
+| `/mes-api/MaterialPriceAnomaly/GetListPaged` | GET | 采购价格异常检测记录分页列表（参数：`page`, `limit`, `Keyword`, `MaterialCode`, `Specification`, `SupplierName`, `ContractNo`, `MinGrowthPct`, `DetectionResult`, `ReviewStatus`, `TriggeredAtStart`, `TriggeredAtEnd`）。 |
+| `/mes-api/MaterialPriceAnomaly/Get` | GET | 按 `id` 获取单条采购价格异常检测详情。 |
+| `/mes-api/MaterialPriceAnomaly/GetMaterialAnalysis` | GET | 单物料历史价格波动与异常对比分析。 |
+| `/mes-api/MaterialPriceAnomaly/GetContractApproval` | GET | 采购价格异常关联合同审批单详情查询。 |
+| `/mes-api/MaterialPriceAnomaly/GetMonitorConfig` | GET | 采购价格异常监控阈值配置查询（严禁调用 `Review`、`CorrectNormalResult` 等写接口）。 |

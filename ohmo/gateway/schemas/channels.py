@@ -302,6 +302,13 @@ class WecomQrPollResponse(BaseModel):
     wecom: WecomChannelResponse | None = None
 
 
+class ChannelPreferencesUpdateRequest(BaseModel):
+    """更新消息通道全局交互反馈偏好（思考提示与工具执行动态开关）。"""
+
+    send_progress: bool = True
+    send_tool_hints: bool = True
+
+
 class ChannelsOverviewResponse(BaseModel):
     """工作台通道配置总览响应。"""
 

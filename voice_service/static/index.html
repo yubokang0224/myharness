@@ -1,0 +1,2400 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>小明 · 神经工作台</title>
+<style>
+  :root {
+    --bg-0: #090a0d;
+    --bg-1: #12141a;
+    --card-bg: rgba(24, 26, 33, 0.76);
+    --card-bg-strong: rgba(18, 20, 26, 0.92);
+    --line: rgba(255, 255, 255, 0.10);
+    --line-hover: rgba(255, 255, 255, 0.24);
+    --text: #f3f4f6;
+    --muted: #8b93a4;
+    --dim: #5d6474;
+    --amber: #fbbf24;
+    --amber-rgb: 251, 191, 36;
+    --ok: #6ee7b7;
+    --err: #fda4af;
+    --font-ui: "Microsoft YaHei", "PingFang SC", "HarmonyOS Sans SC", system-ui, -apple-system, sans-serif;
+    --font-num: "Bahnschrift", "DIN Alternate", "Cascadia Mono", Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    overflow: hidden;
+    font: 14px/1.55 var(--font-ui);
+    color: var(--text);
+    background:
+      radial-gradient(circle at 50% 48%, rgba(44, 42, 38, 0.34) 0%, rgba(17, 19, 24, 0.88) 48%, #08090c 100%);
+    user-select: none;
+  }
+
+  /* 全屏生物神经网络主画布 */
+  #neuralCanvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 1;
+    display: block;
+  }
+
+  /* 顶部极简暗黑磨砂栏 */
+  .topbar {
+    position: fixed;
+    top: 14px;
+    left: 20px;
+    right: 20px;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    pointer-events: none;
+  }
+  .topbar > * { pointer-events: auto; }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .brand-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--line);
+    display: grid;
+    place-items: center;
+  }
+  .brand-icon i {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--amber);
+    box-shadow: 0 0 10px var(--amber);
+  }
+  .brand-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: #f9fafb;
+    letter-spacing: 0.6px;
+  }
+  .brand-sub {
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  /* 顶部居中胶囊切换器 */
+  .seg-pill {
+    display: inline-flex;
+    padding: 4px;
+    border-radius: 999px;
+    background: rgba(20, 22, 28, 0.82);
+    border: 1px solid var(--line);
+    backdrop-filter: blur(16px);
+    gap: 4px;
+  }
+  .seg-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 12px;
+    padding: 5px 16px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+  }
+  .seg-btn:hover { color: var(--text); }
+  .seg-btn.active {
+    color: #ffffff;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.09);
+    border-color: rgba(255, 255, 255, 0.2);
+    box-shadow: 0 0 18px rgba(255, 255, 255, 0.06);
+  }
+
+  /* 右上角极简胶囊组 */
+  .top-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .pill-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(20, 22, 28, 0.78);
+    border: 1px solid var(--line);
+    backdrop-filter: blur(12px);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .pill-tag i {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--dim);
+  }
+  .pill-tag.ok { color: #d1fae5; }
+  .pill-tag.ok i { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+
+  .pill-btn {
+    font: inherit;
+    font-size: 12px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: rgba(20, 22, 28, 0.78);
+    color: var(--muted);
+    cursor: pointer;
+    backdrop-filter: blur(12px);
+    transition: border-color 0.2s, color 0.2s, background 0.2s;
+  }
+  .pill-btn:hover:not(:disabled) {
+    color: #ffffff;
+    border-color: var(--line-hover);
+  }
+  .pill-btn.active {
+    color: #fde68a;
+    border-color: rgba(251, 191, 36, 0.42);
+    background: rgba(251, 191, 36, 0.1);
+  }
+
+  .auth-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .auth-inline.logged-in .auth-inputs { display: none; }
+  .auth-inputs { display: inline-flex; align-items: center; gap: 6px; }
+  .auth-inputs input {
+    width: 98px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: rgba(14, 16, 22, 0.88);
+    color: var(--text);
+    font: inherit;
+    font-size: 12px;
+    outline: none;
+  }
+  .auth-inputs input#password { width: 136px; }
+  .auth-inputs input:focus { border-color: rgba(251, 191, 36, 0.55); }
+
+  /* 左侧无边框叙事与实时流式字幕区（完全复刻参考视频左侧极简留白排版） */
+  .narrative-panel {
+    position: fixed;
+    top: 78px;
+    left: 26px;
+    width: min(276px, 25vw);
+    z-index: 5;
+    pointer-events: none;
+    display: grid;
+    gap: 9px;
+  }
+  .nar-eyebrow {
+    font-size: 11px;
+    letter-spacing: 1.5px;
+    color: var(--muted);
+  }
+  .nar-headline {
+    margin: 0;
+    font-size: 21px;
+    font-weight: 700;
+    line-height: 1.34;
+    color: #ffffff;
+    letter-spacing: 0.4px;
+  }
+  .nar-flow {
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.6;
+  }
+  .nar-stats {
+    font-size: 12px;
+    color: var(--dim);
+    padding-top: 2px;
+  }
+  .nar-live-box {
+    margin-top: 6px;
+    padding: 12px 14px;
+    border-radius: 14px;
+    background: rgba(20, 22, 28, 0.68);
+    border: 1px solid var(--line);
+    backdrop-filter: blur(14px);
+    display: grid;
+    gap: 5px;
+  }
+  .nar-user {
+    font-size: 12px;
+    color: #fcd34d;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .nar-bot {
+    font-size: 14px;
+    font-weight: 500;
+    color: #f9fafb;
+    line-height: 1.55;
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .nar-bot.muted {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+
+  /* 中央主脑正下方核心标题与状态标 */
+  .center-caption {
+    position: fixed;
+    left: 54%;
+    top: 60%;
+    transform: translateX(-50%);
+    z-index: 4;
+    text-align: center;
+    pointer-events: none;
+  }
+  body[data-view="terminal"] .center-caption {
+    left: 36%;
+  }
+  .center-title {
+    font-size: 19px;
+    font-weight: 600;
+    letter-spacing: 3px;
+    color: rgba(249, 250, 251, 0.92);
+    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.85);
+  }
+  .center-state {
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--amber);
+    letter-spacing: 1.2px;
+  }
+
+  /* 水母子脑挂载的暗黑磨砂玻璃模块卡（复刻参考视频模块卡样式） */
+  #podCardsLayer {
+    position: fixed;
+    inset: 0;
+    z-index: 6;
+    pointer-events: none;
+  }
+  body[data-view="terminal"] #podCardsLayer { display: none; }
+
+  .pod-card {
+    position: absolute;
+    transform: translate(-50%, 28px);
+    width: 222px;
+    padding: 9px 12px;
+    border-radius: 12px;
+    background: var(--card-bg);
+    border: 1px solid var(--line);
+    backdrop-filter: blur(14px);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+    display: grid;
+    grid-template-columns: 28px 1fr auto;
+    align-items: center;
+    gap: 10px;
+    pointer-events: auto;
+    cursor: pointer;
+    transition: border-color 0.22s, transform 0.22s, box-shadow 0.22s, background 0.22s;
+  }
+  .pod-card:hover,
+  .pod-card.active {
+    background: rgba(30, 33, 42, 0.88);
+    border-color: rgba(251, 191, 36, 0.48);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.62), 0 0 22px rgba(251, 191, 36, 0.14);
+    transform: translate(-50%, 25px);
+  }
+  .pod-badge {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    display: grid;
+    place-items: center;
+    font-size: 12px;
+    font-weight: 700;
+    color: #f9fafb;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  .pod-info { min-width: 0; }
+  .pod-name {
+    font-size: 13px;
+    font-weight: 700;
+    color: #f3f4f6;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pod-sub {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pod-num {
+    font-family: var(--font-num);
+    font-size: 18px;
+    font-weight: 700;
+    color: #f9fafb;
+  }
+
+  /* 右下角神经域与毫秒遥测图例卡（复刻参考视频右下角模块图例面板） */
+  .legend-card {
+    position: fixed;
+    right: 22px;
+    bottom: 22px;
+    width: 214px;
+    padding: 13px 15px;
+    border-radius: 14px;
+    background: rgba(18, 20, 26, 0.80);
+    border: 1px solid var(--line);
+    backdrop-filter: blur(16px);
+    z-index: 7;
+    display: grid;
+    gap: 8px;
+  }
+  body[data-view="terminal"] .legend-card { display: none; }
+  .legend-head {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+    color: var(--muted);
+  }
+  .legend-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: #d1d5db;
+  }
+  .legend-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .legend-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+  }
+  .legend-val {
+    font-family: var(--font-num);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .legend-sep {
+    height: 1px;
+    background: var(--line);
+    margin: 2px 0;
+  }
+
+  /* 底部居中神经语音与快捷提问坞（完全复刻参考视频底部居中圆角问答舱） */
+  .bottom-hub {
+    position: fixed;
+    left: 47%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    width: min(790px, calc(100vw - 290px));
+    min-width: 480px;
+    z-index: 8;
+    padding: 12px 14px;
+    border-radius: 18px;
+    background: rgba(18, 20, 26, 0.84);
+    border: 1px solid var(--line);
+    backdrop-filter: blur(18px);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+    display: grid;
+    gap: 9px;
+  }
+  .hub-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .hub-input-box {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    border-radius: 11px;
+    background: rgba(10, 12, 16, 0.85);
+    border: 1px solid var(--line);
+  }
+  .hub-input-box:focus-within {
+    border-color: rgba(251, 191, 36, 0.5);
+  }
+  .hub-input-box input {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    outline: none;
+    user-select: text;
+  }
+  .hub-input-box input::placeholder { color: var(--dim); }
+
+  .btn {
+    font: inherit;
+    font-size: 12px;
+    padding: 7px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--line-hover);
+    background: rgba(255, 255, 255, 0.07);
+    color: #f3f4f6;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.18s ease;
+  }
+  .btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.13);
+    border-color: rgba(255, 255, 255, 0.35);
+  }
+  .btn:disabled { opacity: 0.36; cursor: not-allowed; }
+  .btn.primary {
+    font-weight: 700;
+    color: #111318;
+    border-color: #fbbf24;
+    background: linear-gradient(135deg, #fde68a, #f59e0b);
+    box-shadow: 0 0 20px rgba(245, 158, 11, 0.32);
+  }
+  .btn.primary:hover:not(:disabled) {
+    box-shadow: 0 0 28px rgba(245, 158, 11, 0.55);
+  }
+  .btn.danger {
+    color: #ffe4e6;
+    border-color: rgba(251, 113, 133, 0.5);
+    background: rgba(190, 18, 60, 0.35);
+  }
+  .btn.muted-on {
+    color: #fda4af;
+    border-color: rgba(251, 113, 133, 0.5);
+    background: rgba(136, 19, 55, 0.4);
+  }
+
+  .voice-select {
+    font: inherit;
+    font-size: 12px;
+    padding: 6px 10px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: rgba(12, 14, 19, 0.9);
+    color: var(--muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+    outline: none;
+  }
+  .voice-select option { background: #12141a; color: var(--text); }
+
+  .hub-chips {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .prompt-chip {
+    font: inherit;
+    font-size: 11px;
+    padding: 4px 11px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.035);
+    color: var(--muted);
+    cursor: pointer;
+    transition: all 0.18s;
+  }
+  .prompt-chip:hover {
+    color: #f9fafb;
+    border-color: rgba(251, 191, 36, 0.4);
+    background: rgba(251, 191, 36, 0.08);
+  }
+
+  /* 右侧全高对话详情面板（切换至“实时对话终端”或点开查看完整记录时滑出） */
+  .terminal-drawer {
+    position: fixed;
+    top: 64px;
+    right: 22px;
+    bottom: 118px;
+    width: min(420px, 42vw);
+    z-index: 9;
+    border-radius: 18px;
+    background: rgba(16, 18, 24, 0.88);
+    border: 1px solid var(--line);
+    backdrop-filter: blur(20px);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+    display: none;
+    grid-template-rows: auto auto 1fr auto;
+    overflow: hidden;
+  }
+  body[data-view="terminal"] .terminal-drawer { display: grid; }
+
+  .term-head {
+    padding: 14px 18px 10px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .term-title { font-size: 15px; font-weight: 700; color: #ffffff; }
+  .term-meta { font-family: var(--font-num); font-size: 11px; color: var(--muted); }
+
+  .term-kpis {
+    padding: 10px 18px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  .kpi-box {
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .kpi-num { font-family: var(--font-num); font-size: 17px; font-weight: 700; color: #ffffff; }
+  .kpi-lbl { font-size: 11px; color: var(--muted); }
+
+  .log {
+    overflow-y: auto;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    user-select: text;
+  }
+  .log::-webkit-scrollbar { width: 5px; }
+  .log::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.14); border-radius: 999px; }
+
+  .msg {
+    padding: 9px 13px;
+    border-radius: 12px;
+    max-width: 88%;
+    font-size: 13px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .msg.user {
+    align-self: flex-end;
+    background: rgba(251, 191, 36, 0.14);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    color: #fef3c7;
+  }
+  .msg.bot {
+    align-self: flex-start;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--line);
+    color: #f3f4f6;
+  }
+  .msg.bot.interrupted::after {
+    content: "（已打断）";
+    color: var(--amber);
+    font-size: 11px;
+    margin-left: 6px;
+  }
+  .event {
+    align-self: center;
+    font-size: 11px;
+    color: var(--muted);
+    padding: 3px 11px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+  }
+  .event.err { color: var(--err); border-color: rgba(251, 113, 133, 0.35); }
+
+  .term-foot {
+    padding: 9px 16px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--dim);
+  }
+
+  /* 中央安全确认弹窗与高级参数弹窗 */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    background: rgba(5, 6, 9, 0.72);
+    backdrop-filter: blur(8px);
+    display: none;
+    place-items: center;
+    padding: 18px;
+  }
+  .modal-backdrop.open { display: grid; }
+  .modal-card {
+    width: min(440px, 100%);
+    padding: 20px 22px;
+    border-radius: 18px;
+    background: var(--card-bg-strong);
+    border: 1px solid rgba(251, 191, 36, 0.55);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.8);
+    display: grid;
+    gap: 12px;
+  }
+  .modal-card label { display: grid; gap: 6px; font-size: 12px; color: var(--muted); }
+  .modal-card input {
+    padding: 8px 11px;
+    border-radius: 9px;
+    border: 1px solid var(--line);
+    background: rgba(8, 10, 14, 0.9);
+    color: var(--text);
+    font: inherit;
+    outline: none;
+  }
+
+  /* 全息暗黑交互式图表卡片（右侧对话框归档与左侧实时浮窗共用） */
+  .nar-chart-box {
+    width: min(344px, 31vw);
+    pointer-events: auto;
+  }
+  body[data-view="terminal"] .nar-chart-box {
+    display: none !important;
+  }
+  .holo-chart-card {
+    width: 100%;
+    margin: 4px 0;
+    padding: 10px 12px 8px;
+    border-radius: 12px;
+    background: linear-gradient(160deg, rgba(18, 22, 32, 0.92), rgba(11, 14, 21, 0.96));
+    border: 1px solid rgba(251, 191, 36, 0.26);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    backdrop-filter: blur(12px);
+    align-self: stretch;
+  }
+  .holo-chart-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .holo-chart-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .holo-chart-badge {
+    flex-shrink: 0;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    color: #fbbf24;
+    background: rgba(251, 191, 36, 0.14);
+    border: 1px solid rgba(251, 191, 36, 0.34);
+  }
+  .holo-chart-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #f1f5f9;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .holo-chart-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .holo-chart-act {
+    padding: 2px 8px;
+    border-radius: 6px;
+    font: inherit;
+    font-size: 11px;
+    color: #cbd5e1;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    cursor: pointer;
+    transition: all 0.18s ease;
+  }
+  .holo-chart-act:hover {
+    color: #fbbf24;
+    border-color: rgba(251, 191, 36, 0.45);
+    background: rgba(251, 191, 36, 0.10);
+  }
+  .holo-chart-canvas {
+    width: 100%;
+  }
+  .chart-modal-card {
+    width: min(820px, 92vw);
+    padding: 16px 20px 18px;
+    border-radius: 18px;
+    background: rgba(13, 16, 24, 0.96);
+    border: 1px solid rgba(251, 191, 36, 0.44);
+    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.85);
+  }
+
+  @media (max-width: 1100px) {
+    .bottom-hub { width: min(640px, calc(100vw - 32px)); min-width: 0; }
+    .legend-card { display: none; }
+    .narrative-panel { width: 260px; }
+  }
+</style>
+<script src="/static/echarts.min.js"></script>
+</head>
+<body data-view="network">
+<canvas id="neuralCanvas"></canvas>
+
+<!-- 顶部极简磨砂导航栏 -->
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-icon"><i></i></span>
+    <div>
+      <div class="brand-title">小明 · 神经工作台</div>
+      <div class="brand-sub" id="sysSubtitle">全双工生物神经网络视图 · 贰肆千赫声学核心</div>
+    </div>
+  </div>
+
+  <div class="seg-pill" role="group" aria-label="视图切换">
+    <button class="seg-btn active" data-view="network" type="button">神经网络视图</button>
+    <button class="seg-btn" data-view="terminal" type="button">对话与遥测终端</button>
+  </div>
+
+  <div class="top-right">
+    <span id="healthChip" class="pill-tag"><i></i>检测核心中</span>
+    <div id="authBar" class="auth-inline">
+      <div class="auth-inputs">
+        <input id="account" autocomplete="username" placeholder="账号" aria-label="账号" />
+        <input id="password" type="password" autocomplete="current-password" placeholder="输入密码直接启动" aria-label="密码" />
+        <button id="loginBtn" class="pill-btn" type="button">认证</button>
+      </div>
+      <span id="authBadge" class="pill-tag"><i></i>未认证</span>
+      <button id="switchAccountBtn" class="pill-btn" type="button" style="display:none">切换账号</button>
+    </div>
+    <button id="pauseMotionBtn" class="pill-btn" type="button">暂停动效</button>
+    <button id="settingsBtn" class="pill-btn" type="button">参数</button>
+  </div>
+</header>
+
+<!-- 左侧无边框极简叙事与实时流式字幕区 -->
+<section class="narrative-panel" aria-live="polite">
+  <div class="nar-eyebrow">全双工神经语音链路</div>
+  <h1 class="nar-headline">从声纹感知到知识调度，一圈闭环</h1>
+  <div class="nar-flow">拾音 → 识别 → 脑核推理 → 子脑协同 → 情绪播报 → 随时打断</div>
+  <div class="nar-stats" id="narStats">6 个神经子脑 · 134 工业热词 · 24 千赫声学流 · 帧率 60 帧</div>
+
+  <div class="nar-live-box">
+    <div class="nar-user" id="subUser">生物神经主脑待命中 · 支持随时开口自然插话</div>
+    <div class="nar-bot muted" id="subBot">点击下方「启动语音」唤醒主脑，或直接点击任意水母子脑发起测试提问 →</div>
+  </div>
+  <div id="narChartBox" class="nar-chart-box" style="display:none"></div>
+</section>
+
+<!-- 中央主脑正下方标识 -->
+<div class="center-caption">
+  <div class="center-title">小明神经中枢</div>
+  <div class="center-state" id="orbText">待命就绪 · 情绪 日常</div>
+</div>
+
+<!-- 六只水母子脑挂载的暗黑磨砂玻璃卡片层 -->
+<div id="podCardsLayer"></div>
+
+<!-- 右下角模块与链路延迟图例卡 -->
+<aside class="legend-card">
+  <div class="legend-head">神经链路 · 实时遥测</div>
+  <div class="legend-row">
+    <span class="legend-left"><i class="legend-dot" style="background:#6ee7b7"></i>声学识别耗时</span>
+    <span class="legend-val" id="valAsr">-- 毫秒</span>
+  </div>
+  <div class="legend-row">
+    <span class="legend-left"><i class="legend-dot" style="background:#fbbf24"></i>脑核推理首字</span>
+    <span class="legend-val" id="valLlm">-- 毫秒</span>
+  </div>
+  <div class="legend-row">
+    <span class="legend-left"><i class="legend-dot" style="background:#7dd3fc"></i>语音合成首包</span>
+    <span class="legend-val" id="valTts">-- 毫秒</span>
+  </div>
+  <div class="legend-sep"></div>
+  <div class="legend-row">
+    <span class="legend-left"><i class="legend-dot" style="background:#a7f3d0"></i>上行拾音电平</span>
+    <span class="legend-val" id="micDb">0%</span>
+  </div>
+  <div class="legend-row">
+    <span class="legend-left"><i class="legend-dot" style="background:#f59e0b"></i>下行声浪强度</span>
+    <span class="legend-val" id="outDb">0%</span>
+  </div>
+</aside>
+
+<!-- 右侧全高对话详情抽屉（切换至“对话与遥测终端”时展开） -->
+<aside class="terminal-drawer">
+  <div class="term-head">
+    <span class="term-title">实时对话与协同轨迹</span>
+    <span class="term-meta" id="sessionLabel">会话 // 未建立</span>
+  </div>
+  <div class="term-kpis">
+    <div class="kpi-box">
+      <div class="kpi-num" id="kpiAsr">--</div>
+      <div class="kpi-lbl">识别毫秒</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-num" id="kpiLlm">--</div>
+      <div class="kpi-lbl">推理毫秒</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-num" id="kpiTts">--</div>
+      <div class="kpi-lbl">合成毫秒</div>
+    </div>
+  </div>
+  <div class="log" id="log">
+    <div class="event" id="emptyTip">唤醒主脑后，语音识别字幕与子脑调度记录将在此实时归档</div>
+  </div>
+  <div class="term-foot">
+    <span id="footStatus">支持声控口头确认与随时插话打断</span>
+    <span id="footClock">--:--:--</span>
+  </div>
+</aside>
+
+<!-- 底部居中问答与语音操控舱 -->
+<section class="bottom-hub">
+  <form class="hub-bar" id="quickForm">
+    <button id="startBtn" class="btn primary" type="button">启动语音</button>
+    <button id="stopBtn" class="btn danger" type="button" style="display:none">断开</button>
+    <button id="muteMicBtn" class="btn" type="button" disabled>闭麦</button>
+    <button id="interruptBtn" class="btn" type="button" disabled>打断</button>
+
+    <div class="hub-input-box">
+      <input id="quickText" placeholder="直接说话，或输入问题：现场接线标准、常州天气、早会流程……" aria-label="指令输入" />
+    </div>
+    <button id="sendTextBtn" class="btn" type="submit" disabled>发送</button>
+
+    <select id="voiceLang" class="voice-select" title="切换识别与播报语种（通话中实时生效）" aria-label="语种选择">
+      <option value="zh">语种 · 中文</option>
+      <option value="en">语种 · 英语</option>
+      <option value="ja">语种 · 日语</option>
+      <option value="ko">语种 · 韩语</option>
+      <option value="auto">语种 · 自动</option>
+    </select>
+
+    <select id="voice" class="voice-select" title="切换说话人声线（任意声线均支持中英日韩）" aria-label="音色选择">
+      <option value="">亲切女声 · 小明</option>
+      <option value="vivian">活力女声</option>
+      <option value="serena">知性女声</option>
+      <option value="uncle_fu">沉稳男声</option>
+      <option value="dylan">清朗男声</option>
+      <option value="eric">醇厚男声</option>
+    </select>
+    <button id="newSessionBtn" class="btn" type="button" title="清空上下文开启新会话">重置</button>
+  </form>
+
+  <div class="hub-chips" id="hubChips">
+    <button class="prompt-chip" type="button" data-q="今天常州天气怎么样？">今天常州天气怎么样？</button>
+    <button class="prompt-chip" type="button" data-q="查一下现场安装接线标准有哪些要点？">现场安装接线标准？</button>
+    <button class="prompt-chip" type="button" data-q="班组早会与现场管理流程怎么走？">班组管理流程怎么走？</button>
+    <button class="prompt-chip" type="button" data-q="你的知识库和专家团队能帮我做哪些事？">小明能做哪些工作？</button>
+  </div>
+</section>
+
+<!-- 安全操作确认弹窗 -->
+<div id="permModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="安全指令确认">
+  <div class="modal-card">
+    <div style="font-size:12px;font-weight:700;color:#fbbf24;letter-spacing:1.2px">安全操作授权拦截</div>
+    <div style="font-size:16px;font-weight:700;color:#fff" id="permToolName">待确认模块</div>
+    <div style="font-size:13px;color:#d1d5db;line-height:1.6" id="permReasonText"></div>
+    <div style="font-size:11px;color:#9ca3af">可直接对着麦克风说「确认 / 取消」，或按回车键授权、退出键拒绝</div>
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button id="permDenyBtn" class="btn" type="button">拒绝操作</button>
+      <button id="permApproveBtn" class="btn primary" type="button">授权执行</button>
+    </div>
+  </div>
+</div>
+
+<!-- 高级参数弹窗 -->
+<div id="settingsDrawer" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="高级参数">
+  <div class="modal-card" style="border-color:var(--line-hover)">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <strong style="font-size:15px">连接与会话参数</strong>
+      <button id="closeSettingsBtn" class="btn" type="button">关闭</button>
+    </div>
+    <label>访问令牌（认证后自动填入）
+      <input id="token" type="password" autocomplete="off" placeholder="留空则通过右上角账号密码登录" />
+    </label>
+    <label>绑定数字员工
+      <input id="agent" value="小明" placeholder="默认绑定数字员工：小明" />
+    </label>
+    <label>会话编号（留空自动新建）
+      <input id="session" placeholder="留空自动新建" />
+    </label>
+  </div>
+</div>
+
+<!-- 业务图表全屏放大预览弹窗 -->
+<div id="chartExpandModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="业务图表预览">
+  <div class="chart-modal-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px">
+      <strong id="chartModalTitle" style="font-size:15px;color:#fff">业务数据图表</strong>
+      <button id="closeChartModalBtn" class="btn" type="button">关闭预览</button>
+    </div>
+    <div id="chartModalBody"></div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const ui = {
+  orbText: $("orbText"), subUser: $("subUser"), subBot: $("subBot"),
+  narStats: $("narStats"), podLayer: $("podCardsLayer"),
+  valAsr: $("valAsr"), valLlm: $("valLlm"), valTts: $("valTts"),
+  kpiAsr: $("kpiAsr"), kpiLlm: $("kpiLlm"), kpiTts: $("kpiTts"),
+  micDb: $("micDb"), outDb: $("outDb"),
+  start: $("startBtn"), stop: $("stopBtn"), muteMic: $("muteMicBtn"),
+  interrupt: $("interruptBtn"), quickForm: $("quickForm"),
+  quickText: $("quickText"), sendText: $("sendTextBtn"),
+  login: $("loginBtn"), newSession: $("newSessionBtn"),
+  badge: $("authBadge"), authBar: $("authBar"), switchAcc: $("switchAccountBtn"),
+  healthChip: $("healthChip"), sysSubtitle: $("sysSubtitle"),
+  sessionLabel: $("sessionLabel"), log: $("log"), emptyTip: $("emptyTip"),
+  footStatus: $("footStatus"), footClock: $("footClock"),
+  drawer: $("settingsDrawer"), settingsBtn: $("settingsBtn"), closeSettingsBtn: $("closeSettingsBtn"),
+  permModal: $("permModal"), permToolName: $("permToolName"), permReasonText: $("permReasonText"),
+  permApproveBtn: $("permApproveBtn"), permDenyBtn: $("permDenyBtn"),
+  pauseMotionBtn: $("pauseMotionBtn"),
+};
+
+// 六大核心业务神经子脑（完整覆盖十大制造业务模块与企业知识协同）
+const NEURAL_PODS = [
+  {
+    key: "project", badge: "项", title: "项目与现场协同", sub: "立项看板 · 任务 · 异常 · 白板", metric: 20,
+    ax: -0.17, ay: -0.32, color: [110, 231, 183],
+    prompt: "帮我查一下最近立项的项目列表和现场异常问题处理进度。",
+    subNodes: ["项目总览与看板", "任务与里程碑", "长交期大件监控", "生产现场异常", "晨会白板纪要"],
+  },
+  {
+    key: "supply", badge: "物", title: "物料采购与发票", sub: "标准物料 · 需求 · 采购 · 价格发票", metric: 22,
+    ax: 0.27, ay: -0.25, color: [251, 191, 36],
+    prompt: "帮我查一下采购价格异常监控汇总和最近的财务发票记录。",
+    subNodes: ["标准物料档案", "物料需求计划", "采购与到货率", "价格异常监控", "财务发票中心"],
+  },
+  {
+    key: "warehouse", badge: "仓", title: "仓储领料与清单", sub: "物料清单 · 拆箱 · 变更 · 领料", metric: 18,
+    ax: 0.31, ay: 0.05, color: [125, 211, 252],
+    prompt: "帮我查一下亿纬S60飞行焊项目的BOM物料条数和仓库领料出库记录。",
+    subNodes: ["设计物料清单", "拆箱齐套分配", "工程设计变更", "车间领料出库", "入库与库位"],
+  },
+  {
+    key: "mfg", badge: "造", title: "制造工单与质检", sub: "工单工序 · 机加需求 · 扭矩 · 质检", metric: 18,
+    ax: 0.20, ay: 0.26, color: [244, 168, 212],
+    prompt: "帮我查一下车间制造工单、机加需求单以及最近的质量检验记录。",
+    subNodes: ["制造车间工单", "机加需求与图纸", "螺丝扭矩与节拍", "来料过程质检", "质检待入库"],
+  },
+  {
+    key: "hr", badge: "人", title: "人力考勤与审批", sub: "产能报工 · 考勤请假 · 审批 · 组织", metric: 21,
+    ax: -0.11, ay: 0.26, color: [165, 180, 252],
+    prompt: "帮我查一下最近的员工考勤请假记录、任务报工统计和审批表单。",
+    subNodes: ["项目人力与产能", "任务报工与台账", "考勤请假与加班", "审批流程中心", "部门员工档案"],
+  },
+  {
+    key: "kb", badge: "知", title: "知识库与专家团", sub: "工艺规章 · 历史经验 · 多专家会诊", metric: 16,
+    ax: -0.27, ay: 0.10, color: [167, 243, 208],
+    prompt: "查一下企业知识库里现场安装接线标准有哪些核心规范？",
+    subNodes: ["电气与钳工标准", "设备与安全制度", "历史排障经验", "多专家协同会诊", "环境与广域情报"],
+  },
+];
+
+const STATE_LABELS = {
+  idle: "待命就绪",
+  connecting: "神经链路握手中",
+  listening: "声纹监听中",
+  capturing: "人声锁定 · 采集中",
+  thinking: "主脑突触推理中",
+  speaking: "全息语音播报中",
+};
+
+const CORE_PALETTES = {
+  idle:      { in: [255, 252, 235], mid: [251, 186, 32],  out: [224, 86, 14]  },
+  listening: { in: [245, 255, 250], mid: [110, 231, 183], out: [20, 158, 126] },
+  thinking:  { in: [255, 253, 240], mid: [253, 210, 48],  out: [234, 88, 12]  },
+  happy:     { in: [245, 255, 248], mid: [74, 222, 168],  out: [16, 163, 118] },
+  sorry:     { in: [250, 245, 255], mid: [192, 158, 252], out: [118, 78, 205] },
+  serious:   { in: [255, 250, 230], mid: [245, 166, 24],  out: [202, 72, 10]  },
+};
+const EMOTION_MAP = { "开心": "happy", "抱歉": "sorry", "认真": "serious", "日常": "idle" };
+
+$("account").value = localStorage.getItem("voice_account") || "admin";
+$("agent").value = localStorage.getItem("voice_agent") || "小明";
+$("voice").value = localStorage.getItem("voice_speaker") || "";
+$("voiceLang").value = localStorage.getItem("voice_lang") || "zh";
+
+const LANG_CHIPS = {
+  zh: [
+    ["业务数据柱状图", "用柱状图对比一下标准物料、采购订单明细、质量检验记录和财务发票的数据条数"],
+    ["项目与领料进度", "查一下亿纬S60飞行焊项目的BOM物料条数和仓库领料情况"],
+    ["价格异常与发票", "查一下采购价格异常监控汇总和最近3张发票"],
+    ["制造工单与质检", "查一下制造工单数量和最近的质量检验记录"],
+    ["现场接线标准？", "查一下现场安装接线标准有哪些要点？"],
+  ],
+  en: [
+    ["Changzhou weather?", "How is the weather in Changzhou today?"],
+    ["Wiring standards?", "What are the key electrical wiring standards in our knowledge base?"],
+    ["Morning shift flow?", "How does our morning team shift workflow work?"],
+    ["What can Xiaoming do?", "What capabilities and tools do you have to help me?"],
+  ],
+  ja: [
+    ["今日の常州の天気は？", "今日の常州の天気はどうですか？"],
+    ["電気配線基準を教えて", "社内ナレッジベースの電気配線基準の要点を教えてください。"],
+    ["朝礼の進め方は？", "現場の朝礼と管理フローはどうなっていますか？"],
+    ["シャオミンは何ができる？", "シャオミンはどのような業務をサポートできますか？"],
+  ],
+  ko: [
+    ["오늘 창저우 날씨는?", "오늘 창저우 날씨가 어떤가요?"],
+    ["전기 배선 기준 알려줘", "지식베이스에서 현장 전기 배선 표준 핵심을 알려주세요."],
+    ["아침 조회 절차는?", "현장 반조 아침 회의와 관리 절차는 어떻게 되나요?"],
+    ["샤오밍은 어떤 일을 해?", "샤오밍이 도와줄 수 있는 업무 기능을 소개해 주세요."],
+  ],
+};
+
+const POD_LANG_PROMPTS = {
+  en: {
+    kb: "Please check the key electrical wiring standards in our knowledge base.",
+    env: "How is the real-time weather in Changzhou today?",
+    issue: "Check the recent shop-floor production issue records and status.",
+    expert: "What equipment issues can your multi-expert team help troubleshoot?",
+    memo: "Please summarize our recent morning whiteboard meeting memos.",
+    mes: "Briefly introduce what enterprise modules and voice features you connect to.",
+  },
+  ja: {
+    kb: "ナレッジベースにある現場の電気配線基準の要点を教えてください。",
+    env: "今日の常州のリアルタイム天気と明日の予報はどうですか？",
+    issue: "最近の生産現場の課題記録と対応状況を調べてください。",
+    expert: "専門エージェントチームはどのような設備トラブルを診断できますか？",
+    memo: "最近の朝礼ホワイトボード記録を要約してください。",
+    mes: "現在接続している業務機能について簡単に紹介してください。",
+  },
+  ko: {
+    kb: "지식베이스에서 현장 전기 배선 표준의 핵심 규정을 확인해 주세요.",
+    env: "오늘 창저우의 실시간 날씨와 내일 예보는 어떤가요?",
+    issue: "최근 생산 현장 이상 문제 기록과 처리 진행 상황을 조회해 주세요.",
+    expert: "다중 전문가 팀은 어떤 설비 문제를 함께 점검할 수 있나요?",
+    memo: "최근 아침 회의 화이트보드 기록을 요약해 주세요.",
+    mes: "현재 연결된 업무 시스템과 음성 기능을 간단히 소개해 주세요.",
+  },
+};
+
+function renderLangChips() {
+  const curLang = $("voiceLang").value || "zh";
+  const list = LANG_CHIPS[curLang] || LANG_CHIPS.zh;
+  const wrap = $("hubChips");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  list.forEach(([label, q]) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "prompt-chip";
+    b.textContent = label;
+    b.onclick = () => sendOrStartWithPrompt(q);
+    wrap.appendChild(b);
+  });
+}
+const savedSession = localStorage.getItem("voice_session") || "";
+const savedSessionAgent = localStorage.getItem("voice_session_agent") || "";
+if (savedSession === "mock-session" || savedSessionAgent !== ($("agent").value.trim() || "小明")) {
+  localStorage.removeItem("voice_session");
+} else {
+  $("session").value = savedSession;
+}
+$("token").value = sessionStorage.getItem("voice_token") || new URLSearchParams(location.search).get("token") || "";
+
+let ws = null, micStream = null, captureCtx = null, playCtx = null;
+let workletNode = null, inAnalyser = null, inFreqData = null, outAnalyser = null, outFreqData = null;
+let playHead = 0, playingSources = new Set(), botBubble = null;
+let state = "idle", currentEmotion = "日常", vadSpeaking = false, micMuted = false, pauseMotion = false;
+let micEnergy = 0, outEnergy = 0, lowBandEnergy = 0, bootProgress = 1, burstAmount = 0;
+let shockwaves = [], emotionTimeline = [];
+let activeCategory = "", hoveredPodKey = "", pendingPerm = null;
+let pointerX = 0, pointerY = 0, smoothPtrX = 0, smoothPtrY = 0;
+
+// 创建六张水母子脑挂载的暗黑磨砂玻璃卡片
+const podCardEls = new Map();
+NEURAL_PODS.forEach((pod) => {
+  const el = document.createElement("div");
+  el.className = "pod-card";
+  const [r, g, b] = pod.color;
+  el.innerHTML = `
+    <div class="pod-badge" style="color:rgb(${r},${g},${b});background:rgba(${r},${g},${b},0.12);border-color:rgba(${r},${g},${b},0.28)">${pod.badge}</div>
+    <div class="pod-info">
+      <div class="pod-name">${pod.title}</div>
+      <div class="pod-sub">${pod.sub}</div>
+    </div>
+    <div class="pod-num">${pod.metric}</div>
+  `;
+  el.onmouseenter = () => { hoveredPodKey = pod.key; };
+  el.onmouseleave = () => { if (hoveredPodKey === pod.key) hoveredPodKey = ""; };
+  el.onclick = () => {
+    const curLang = $("voiceLang").value || "zh";
+    const pMap = POD_LANG_PROMPTS[curLang];
+    sendOrStartWithPrompt((pMap && pMap[pod.key]) || pod.prompt);
+  };
+  ui.podLayer.appendChild(el);
+  podCardEls.set(pod.key, el);
+});
+renderLangChips();
+
+// 视图切换与暂停动效
+document.querySelectorAll("[data-view]").forEach((btn) => {
+  btn.onclick = () => {
+    document.body.dataset.view = btn.dataset.view;
+    document.querySelectorAll("[data-view]").forEach((x) => x.classList.toggle("active", x === btn));
+  };
+});
+ui.pauseMotionBtn.onclick = () => {
+  pauseMotion = !pauseMotion;
+  ui.pauseMotionBtn.classList.toggle("active", pauseMotion);
+  ui.pauseMotionBtn.textContent = pauseMotion ? "恢复动效" : "暂停动效";
+};
+
+window.addEventListener("pointermove", (e) => {
+  pointerX = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
+  pointerY = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
+});
+
+function tickClock() {
+  ui.footClock.textContent = new Date().toTimeString().slice(0, 8);
+}
+tickClock();
+setInterval(tickClock, 1000);
+
+async function checkHealth() {
+  try {
+    const r = await fetch("/health");
+    const h = await r.json();
+    if (h.ok) {
+      ui.healthChip.className = "pill-tag ok";
+      ui.healthChip.innerHTML = "<i></i>主脑在线 · 双擎就绪";
+    }
+  } catch (_) {
+    ui.healthChip.className = "pill-tag";
+    ui.healthChip.innerHTML = "<i></i>等待后端响应";
+  }
+}
+checkHealth();
+
+function refreshAuthUI() {
+  const hasToken = !!$("token").value.trim();
+  const acc = $("account").value.trim();
+  ui.authBar.classList.toggle("logged-in", hasToken);
+  ui.switchAcc.style.display = hasToken ? "" : "none";
+  ui.badge.className = hasToken ? "pill-tag ok" : "pill-tag";
+  ui.badge.innerHTML = hasToken ? `<i></i>已认证 · ${acc || "管理员"}` : "<i></i>未认证";
+}
+refreshAuthUI();
+$("token").addEventListener("input", refreshAuthUI);
+ui.switchAcc.onclick = () => {
+  $("token").value = "";
+  sessionStorage.removeItem("voice_token");
+  refreshAuthUI();
+  $("password").focus();
+};
+
+ui.settingsBtn.onclick = () => ui.drawer.classList.add("open");
+ui.closeSettingsBtn.onclick = () => ui.drawer.classList.remove("open");
+ui.drawer.onclick = (e) => { if (e.target === ui.drawer) ui.drawer.classList.remove("open"); };
+
+function updateStateCaption() {
+  let lbl = STATE_LABELS[state] || STATE_LABELS.idle;
+  if (state === "listening" && micMuted) lbl = "麦克风已静音";
+  else if (state === "listening" && vadSpeaking) lbl = STATE_LABELS.capturing;
+  ui.orbText.textContent = `${lbl} · 情绪 ${currentEmotion || "日常"}`;
+}
+
+function setState(s) {
+  state = s;
+  updateStateCaption();
+}
+
+function applyEmotionNow(emo) {
+  currentEmotion = emo || "日常";
+  updateStateCaption();
+}
+
+function addMsg(cls, text) {
+  if (ui.emptyTip && ui.emptyTip.parentNode) ui.emptyTip.remove();
+  const el = document.createElement("div");
+  el.className = cls;
+  el.textContent = text;
+  ui.log.appendChild(el);
+  ui.log.scrollTop = ui.log.scrollHeight;
+  return el;
+}
+function addEvent(text, isErr = false) {
+  addMsg("event" + (isErr ? " err" : ""), text);
+  ui.footStatus.textContent = text;
+}
+function setSubBot(text, muted = false) {
+  ui.subBot.textContent = text;
+  ui.subBot.classList.toggle("muted", muted);
+}
+function setActivePod(cat) {
+  activeCategory = cat || "";
+  podCardEls.forEach((el, key) => el.classList.toggle("active", key === activeCategory));
+}
+
+// 全息暗黑交互式图表卡片渲染器（支持柱状图、趋势折线图、环形占比图及全屏放大预览）
+const HOLO_CHART_PALETTE = ["#fbbf24", "#34d399", "#38bdf8", "#f472b6", "#a78bfa", "#fb923c", "#2dd4bf"];
+const CHART_TYPE_LABELS = {
+  bar: "柱状图", line: "趋势图", pie: "占比图",
+  radar: "雷达图", scatter: "散点图", funnel: "漏斗图", gauge: "仪表盘",
+};
+const logChartDisposers = [];
+let narChartDisposer = null;
+let modalChartDisposer = null;
+
+function normalizeHoloAxis(axisInput, isHorizontalValueAxis) {
+  if (!axisInput) return axisInput;
+  const list = Array.isArray(axisInput) ? axisInput : [axisInput];
+  const mapped = list.map((ax) => {
+    const isCat = (ax && ax.type === "category") || (!(ax && ax.type) && Array.isArray(ax && ax.data));
+    const dataLen = Array.isArray(ax && ax.data) ? ax.data.length : 0;
+    return Object.assign({}, ax, {
+      axisLine: Object.assign({ show: isCat, lineStyle: { color: "rgba(255,255,255,0.16)" } }, (ax && ax.axisLine) || {}),
+      axisTick: Object.assign({ show: false }, (ax && ax.axisTick) || {}),
+      axisLabel: Object.assign({
+        color: "#cbd5e1", fontSize: 11, interval: 0,
+        rotate: isCat && !isHorizontalValueAxis && dataLen > 4 ? 22 : 0,
+        overflow: "truncate", width: 76,
+      }, (ax && ax.axisLabel) || {}),
+      nameTextStyle: Object.assign({ color: "#94a3b8", fontSize: 11 }, (ax && ax.nameTextStyle) || {}),
+      splitLine: Object.assign({
+        show: !isCat,
+        lineStyle: { color: "rgba(255,255,255,0.07)", type: "dashed" },
+      }, (ax && ax.splitLine) || {}),
+    });
+  });
+  return Array.isArray(axisInput) ? mapped : mapped[0];
+}
+
+function buildHoloChartOption(raw) {
+  const cloned = JSON.parse(JSON.stringify(raw || {}));
+  const rawSeries = Array.isArray(cloned.series) ? cloned.series : (cloned.series ? [cloned.series] : []);
+  const xIsValue = cloned.xAxis && !Array.isArray(cloned.xAxis) && cloned.xAxis.type === "value";
+  const hasPie = rawSeries.some((s) => s && s.type === "pie");
+  const styledSeries = rawSeries.map((s) => {
+    const stype = String((s && s.type) || "bar").toLowerCase();
+    if (stype === "bar") {
+      return Object.assign({ barMaxWidth: 28 }, s, {
+        itemStyle: Object.assign({ borderRadius: xIsValue ? [0, 4, 4, 0] : [4, 4, 0, 0] }, (s && s.itemStyle) || {}),
+        label: Object.assign({
+          show: rawSeries.length === 1, position: xIsValue ? "right" : "top",
+          color: "#e2e8f0", fontSize: 10,
+        }, (s && s.label) || {}),
+      });
+    }
+    if (stype === "line") {
+      return Object.assign({ smooth: true, symbolSize: 6 }, s);
+    }
+    if (stype === "pie") {
+      return Object.assign({ radius: ["38%", "66%"], center: ["50%", "54%"] }, s, {
+        itemStyle: Object.assign({ borderColor: "rgba(12,15,23,0.85)", borderWidth: 2 }, (s && s.itemStyle) || {}),
+        label: Object.assign({ color: "#e2e8f0", fontSize: 11 }, (s && s.label) || {}),
+      });
+    }
+    return s;
+  });
+  return Object.assign({}, cloned, {
+    backgroundColor: "transparent",
+    color: cloned.color || HOLO_CHART_PALETTE,
+    title: { show: false },
+    tooltip: Object.assign({
+      trigger: hasPie ? "item" : "axis", confine: true,
+      backgroundColor: "rgba(12,15,23,0.94)", borderColor: "rgba(251,191,36,0.35)",
+      borderWidth: 1, textStyle: { color: "#f8fafc", fontSize: 12 },
+    }, (typeof cloned.tooltip === "object" && cloned.tooltip) || {}),
+    legend: cloned.legend
+      ? Object.assign({ top: 2, textStyle: { color: "#cbd5e1", fontSize: 11 } }, (typeof cloned.legend === "object" && cloned.legend) || {})
+      : { show: rawSeries.length > 1 || hasPie, top: 2, textStyle: { color: "#cbd5e1", fontSize: 11 } },
+    grid: hasPie ? undefined : Object.assign({
+      top: rawSeries.length > 1 ? 30 : 20, right: xIsValue ? 34 : 14,
+      bottom: 10, left: 10, containLabel: true,
+    }, (typeof cloned.grid === "object" && cloned.grid) || {}),
+    xAxis: normalizeHoloAxis(cloned.xAxis, xIsValue),
+    yAxis: normalizeHoloAxis(cloned.yAxis, xIsValue),
+    series: styledSeries,
+  });
+}
+
+function mountHoloChartCard(parentEl, msg, opts) {
+  const options = Object.assign({ height: 206, expandable: true, closable: false, onClose: null }, opts || {});
+  const card = document.createElement("div");
+  card.className = "holo-chart-card";
+
+  const head = document.createElement("div");
+  head.className = "holo-chart-head";
+
+  const titleWrap = document.createElement("div");
+  titleWrap.className = "holo-chart-title-wrap";
+
+  const badge = document.createElement("span");
+  badge.className = "holo-chart-badge";
+  const cType = String(msg.chart_type || "bar").toLowerCase();
+  badge.textContent = CHART_TYPE_LABELS[cType] || "统计图";
+
+  const titleEl = document.createElement("span");
+  titleEl.className = "holo-chart-title";
+  titleEl.textContent = msg.title || "业务数据统计图表";
+  titleEl.title = titleEl.textContent;
+
+  titleWrap.appendChild(badge);
+  titleWrap.appendChild(titleEl);
+  head.appendChild(titleWrap);
+
+  const actions = document.createElement("div");
+  actions.className = "holo-chart-actions";
+  if (options.expandable) {
+    const expBtn = document.createElement("button");
+    expBtn.type = "button";
+    expBtn.className = "holo-chart-act";
+    expBtn.textContent = "放大";
+    expBtn.onclick = (ev) => { ev.stopPropagation(); openChartModal(msg); };
+    actions.appendChild(expBtn);
+  }
+  if (options.closable && typeof options.onClose === "function") {
+    const clsBtn = document.createElement("button");
+    clsBtn.type = "button";
+    clsBtn.className = "holo-chart-act";
+    clsBtn.textContent = "收起";
+    clsBtn.onclick = (ev) => { ev.stopPropagation(); options.onClose(); };
+    actions.appendChild(clsBtn);
+  }
+  head.appendChild(actions);
+
+  const canvasBox = document.createElement("div");
+  canvasBox.className = "holo-chart-canvas";
+  canvasBox.style.height = `${options.height}px`;
+
+  card.appendChild(head);
+  card.appendChild(canvasBox);
+  parentEl.appendChild(card);
+
+  let inst = null;
+  let ro = null;
+  const ensureRender = () => {
+    if (!window.echarts) return;
+    if (canvasBox.clientWidth <= 0 || canvasBox.clientHeight <= 0) return;
+    if (!inst) {
+      inst = window.echarts.init(canvasBox);
+      try { inst.setOption(buildHoloChartOption(msg.option), true); } catch (_) {}
+    } else {
+      inst.resize();
+    }
+  };
+  requestAnimationFrame(ensureRender);
+  if (typeof ResizeObserver !== "undefined") {
+    ro = new ResizeObserver(ensureRender);
+    ro.observe(canvasBox);
+  }
+  return () => {
+    if (ro) { ro.disconnect(); ro = null; }
+    if (inst) { inst.dispose(); inst = null; }
+  };
+}
+
+function clearNarChart() {
+  if (narChartDisposer) { narChartDisposer(); narChartDisposer = null; }
+  const box = $("narChartBox");
+  if (box) { box.innerHTML = ""; box.style.display = "none"; }
+}
+
+function closeChartModal() {
+  if (modalChartDisposer) { modalChartDisposer(); modalChartDisposer = null; }
+  const modal = $("chartExpandModal");
+  const body = $("chartModalBody");
+  if (body) body.innerHTML = "";
+  if (modal) modal.classList.remove("open");
+}
+
+function openChartModal(msg) {
+  closeChartModal();
+  const modal = $("chartExpandModal");
+  const body = $("chartModalBody");
+  const titleEl = $("chartModalTitle");
+  if (!modal || !body) return;
+  if (titleEl) titleEl.textContent = msg.title || "业务数据统计图表";
+  modal.classList.add("open");
+  modalChartDisposer = mountHoloChartCard(body, msg, { height: 410, expandable: false, closable: false });
+}
+
+function renderIncomingChart(msg) {
+  if (!msg || !msg.option || typeof msg.option !== "object") return;
+  if (ui.emptyTip && ui.emptyTip.parentNode) ui.emptyTip.remove();
+  const logDisposer = mountHoloChartCard(ui.log, msg, { height: 208, expandable: true });
+  logChartDisposers.push(logDisposer);
+  ui.log.scrollTop = ui.log.scrollHeight;
+
+  clearNarChart();
+  const narBox = $("narChartBox");
+  if (narBox) {
+    narBox.style.display = "";
+    narChartDisposer = mountHoloChartCard(narBox, msg, {
+      height: 192, expandable: true, closable: true, onClose: clearNarChart,
+    });
+  }
+}
+
+$("closeChartModalBtn").onclick = closeChartModal;
+$("chartExpandModal").onclick = (e) => { if (e.target === $("chartExpandModal")) closeChartModal(); };
+
+function openPerm(msg) {
+  pendingPerm = msg;
+  ui.permToolName.textContent = `待确认模块：${msg.tool_name || "系统操作"}`;
+  ui.permReasonText.textContent = msg.reason || "该操作需要人工确认后方可执行。";
+  ui.permModal.classList.add("open");
+}
+function resolvePerm(approved) {
+  if (!pendingPerm) return;
+  const reqId = pendingPerm.request_id;
+  pendingPerm = null;
+  ui.permModal.classList.remove("open");
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: "approve", request_id: reqId, approved }));
+  }
+  addEvent(approved ? "已授权执行" : "已拒绝操作", !approved);
+}
+ui.permApproveBtn.onclick = () => resolvePerm(true);
+ui.permDenyBtn.onclick = () => resolvePerm(false);
+window.addEventListener("keydown", (e) => {
+  if ($("chartExpandModal").classList.contains("open") && e.key === "Escape") {
+    e.preventDefault();
+    closeChartModal();
+    return;
+  }
+  if (!pendingPerm) return;
+  if (e.key === "Enter") { e.preventDefault(); resolvePerm(true); }
+  else if (e.key === "Escape") { e.preventDefault(); resolvePerm(false); }
+});
+
+async function doLogin() {
+  const account = $("account").value.trim();
+  const password = $("password").value;
+  if (!account || !password) {
+    setSubBot("请先在右上角输入账号与密码后再启动语音", true);
+    $("password").focus();
+    return "";
+  }
+  ui.login.disabled = true;
+  try {
+    const resp = await fetch("/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ account, password }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.token) {
+      setSubBot("认证失败：" + (data.detail || "账号或密码错误"), true);
+      return "";
+    }
+    $("token").value = data.token;
+    sessionStorage.setItem("voice_token", data.token);
+    localStorage.setItem("voice_account", account);
+    refreshAuthUI();
+    return data.token;
+  } catch (e) {
+    setSubBot("登录异常：" + e.message, true);
+    return "";
+  } finally {
+    ui.login.disabled = false;
+  }
+}
+
+const WORKLET_SRC = `
+class PcmCapture extends AudioWorkletProcessor {
+  constructor() { super(); this.ratio = sampleRate / 16000; this.acc = []; this.pos = 0; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    let sum = 0;
+    for (let i = 0; i < ch.length; i++) sum += ch[i] * ch[i];
+    while (this.pos < ch.length) { this.acc.push(ch[Math.floor(this.pos)]); this.pos += this.ratio; }
+    this.pos -= ch.length;
+    if (this.acc.length >= 320) {
+      const out = new Int16Array(this.acc.length);
+      for (let i = 0; i < this.acc.length; i++) {
+        const v = Math.max(-1, Math.min(1, this.acc[i]));
+        out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+      }
+      this.port.postMessage({ pcm: out.buffer, level: Math.sqrt(sum / ch.length) }, [out.buffer]);
+      this.acc = [];
+    }
+    return true;
+  }
+}
+registerProcessor("pcm-capture", PcmCapture);`;
+
+async function startCapture() {
+  micStream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+  });
+  captureCtx = new AudioContext();
+  inAnalyser = captureCtx.createAnalyser();
+  inAnalyser.fftSize = 256;
+  inAnalyser.smoothingTimeConstant = 0.7;
+  inFreqData = new Uint8Array(inAnalyser.frequencyBinCount);
+
+  const blobUrl = URL.createObjectURL(new Blob([WORKLET_SRC], { type: "application/javascript" }));
+  await captureCtx.audioWorklet.addModule(blobUrl);
+  URL.revokeObjectURL(blobUrl);
+
+  const src = captureCtx.createMediaStreamSource(micStream);
+  workletNode = new AudioWorkletNode(captureCtx, "pcm-capture");
+  workletNode.port.onmessage = (e) => {
+    if (micMuted) {
+      micEnergy = 0;
+      ui.micDb.textContent = "静音";
+      return;
+    }
+    const lvl = Math.min(1, e.data.level * 4.4);
+    micEnergy = micEnergy * 0.65 + lvl * 0.35;
+    ui.micDb.textContent = Math.round(micEnergy * 100) + "%";
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(e.data.pcm);
+  };
+  src.connect(inAnalyser);
+  src.connect(workletNode);
+}
+
+function initPlayCtx(sampleRate) {
+  playCtx = new AudioContext({ sampleRate });
+  outAnalyser = playCtx.createAnalyser();
+  outAnalyser.fftSize = 256;
+  outAnalyser.smoothingTimeConstant = 0.72;
+  outAnalyser.connect(playCtx.destination);
+  outFreqData = new Uint8Array(outAnalyser.frequencyBinCount);
+}
+
+function playPcm(buf) {
+  const pcm = new Int16Array(buf);
+  if (!pcm.length || !playCtx) return;
+  const audioBuf = playCtx.createBuffer(1, pcm.length, playCtx.sampleRate);
+  const ch = audioBuf.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const node = playCtx.createBufferSource();
+  node.buffer = audioBuf;
+  node.connect(outAnalyser || playCtx.destination);
+  const now = playCtx.currentTime;
+  if (playHead < now + 0.02) playHead = now + 0.02;
+  node.start(playHead);
+  playHead += audioBuf.duration;
+  playingSources.add(node);
+  node.onended = () => {
+    playingSources.delete(node);
+    if (!playingSources.size && state === "speaking") {
+      applyEmotionNow("日常");
+      setState("listening");
+    }
+  };
+  if (state !== "speaking") setState("speaking");
+}
+
+function flushPlayback() {
+  for (const n of playingSources) { try { n.stop(); } catch (_) {} }
+  playingSources.clear();
+  playHead = 0;
+  emotionTimeline.length = 0;
+}
+
+function mapToolToPodKey(cat) {
+  if (cat === "project" || cat === "supply" || cat === "warehouse" || cat === "mfg" || cat === "hr" || cat === "kb") return cat;
+  if (cat === "issue" || cat === "memo") return "project";
+  if (cat === "expert" || cat === "env" || cat === "web" || cat === "exec") return "kb";
+  return "supply";
+}
+
+function onJson(msg) {
+  switch (msg.type) {
+    case "ready":
+      initPlayCtx(msg.sample_rate);
+      $("session").value = msg.session_id;
+      localStorage.setItem("voice_session", msg.session_id);
+      localStorage.setItem("voice_session_agent", msg.agent_name || $("agent").value.trim() || "小明");
+      ui.sessionLabel.textContent = `数字员工 · ${msg.agent_name || "小明"} // ${msg.session_id}`;
+      addEvent("生物神经链路已接通，直接说话或点选子脑提问");
+      ui.subUser.textContent = "声纹监听已激活 · 随时开口对话或自然打断";
+      setSubBot("我在听，需要查知识库、问天气还是调取现场数据都可以直接说。", true);
+      bootProgress = 0.05;
+      shockwaves.push({ radius: 0.3, alpha: 0.9 });
+      setState("listening");
+      if (pendingQuickPrompt) {
+        const q = pendingQuickPrompt;
+        pendingQuickPrompt = "";
+        ws.send(JSON.stringify({ type: "text_input", text: q }));
+      }
+      break;
+
+    case "vad":
+      vadSpeaking = !!msg.speaking;
+      if (state === "listening") setState("listening");
+      if (vadSpeaking) ui.subUser.textContent = "正在捕获声纹电脉冲…";
+      break;
+
+    case "telemetry":
+      if (msg.stage === "asr") { ui.valAsr.textContent = `${msg.ms} 毫秒`; ui.kpiAsr.textContent = msg.ms; }
+      else if (msg.stage === "llm") { ui.valLlm.textContent = `${msg.ms} 毫秒`; ui.kpiLlm.textContent = msg.ms; }
+      else if (msg.stage === "tts") { ui.valTts.textContent = `${msg.ms} 毫秒`; ui.kpiTts.textContent = msg.ms; }
+      break;
+
+    case "user_text":
+      vadSpeaking = false;
+      clearNarChart();
+      addMsg("msg user", msg.text);
+      ui.subUser.textContent = `「${msg.text}」`;
+      setSubBot("主脑正在解析意图并调度子脑神经域…", true);
+      botBubble = null;
+      emotionTimeline.length = 0;
+      applyEmotionNow("日常");
+      setState("thinking");
+      break;
+
+    case "assistant_delta":
+      if (!botBubble) botBubble = addMsg("msg bot", "");
+      botBubble.textContent += msg.text;
+      ui.log.scrollTop = ui.log.scrollHeight;
+      setSubBot(botBubble.textContent, false);
+      break;
+
+    case "assistant_done":
+      botBubble = null;
+      setActivePod("");
+      break;
+
+    case "chart":
+      renderIncomingChart(msg);
+      break;
+
+    case "emotion_sync":
+      if (playCtx && playingSources.size > 0) {
+        emotionTimeline.push({ at: Math.max(playCtx.currentTime, playHead), emotion: msg.emotion || "日常" });
+      } else {
+        applyEmotionNow(msg.emotion || "日常");
+      }
+      break;
+
+    case "emotion":
+      if (!playingSources.size) applyEmotionNow(msg.emotion || "日常");
+      break;
+
+    case "narration":
+      if (msg.text && !botBubble) setSubBot(msg.text, false);
+      break;
+
+    case "tool":
+      if (msg.phase === "start") {
+        setActivePod(mapToolToPodKey(msg.category));
+        addEvent(`激活子脑：${msg.label || msg.tool_name}`);
+      } else {
+        setTimeout(() => setActivePod(""), 1400);
+        const cost = msg.elapsed_ms ? `（${msg.elapsed_ms} 毫秒）` : "";
+        addEvent(`${msg.is_error ? "子脑异常" : "子脑完成"}：${msg.label || msg.tool_name}${cost}`, !!msg.is_error);
+      }
+      break;
+
+    case "voice_changed":
+      addEvent(`音色已切换：${msg.voice}`);
+      break;
+
+    case "language_changed":
+      if (msg.language && $("voiceLang").value !== msg.language) {
+        $("voiceLang").value = msg.language;
+        localStorage.setItem("voice_lang", msg.language);
+        renderLangChips();
+      }
+      addEvent(`对话语种已切换：${msg.label || msg.language}`);
+      break;
+
+    case "interrupt":
+      flushPlayback();
+      setActivePod("");
+      burstAmount = 1.0;
+      shockwaves.push({ radius: 0.25, alpha: 0.95 });
+      if (botBubble) {
+        botBubble.classList.add("interrupted");
+        setSubBot(botBubble.textContent + "（已打断）", false);
+      }
+      botBubble = null;
+      applyEmotionNow("日常");
+      setState("listening");
+      break;
+
+    case "permission_request":
+      openPerm(msg);
+      break;
+
+    case "permission_resolved":
+      if (pendingPerm && (!msg.request_id || pendingPerm.request_id === msg.request_id)) {
+        pendingPerm = null;
+        ui.permModal.classList.remove("open");
+      }
+      if (msg.source === "voice") {
+        const txt = msg.approved ? "声控已授权执行" : "声控已取消操作";
+        addEvent(txt, !msg.approved);
+        ui.subUser.textContent = txt + (msg.spoken ? `（「${msg.spoken}」）` : "");
+      }
+      break;
+
+    case "error":
+      addEvent("错误：" + msg.message, true);
+      setSubBot("提示：" + msg.message, true);
+      break;
+  }
+}
+
+let pendingQuickPrompt = "";
+
+async function start() {
+  let token = $("token").value.trim();
+  if (!token) {
+    token = await doLogin();
+    if (!token) return;
+  }
+  sessionStorage.setItem("voice_token", token);
+  localStorage.setItem("voice_agent", $("agent").value.trim());
+  ui.start.style.display = "none";
+  ui.stop.style.display = "";
+  setState("connecting");
+
+  try {
+    await startCapture();
+  } catch (e) {
+    setSubBot("无法开启麦克风：" + e.message, true);
+    ui.start.style.display = "";
+    ui.stop.style.display = "none";
+    setState("idle");
+    return;
+  }
+
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/voice/ws`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => ws.send(JSON.stringify({
+    type: "start",
+    token,
+    agent_name: $("agent").value.trim() || null,
+    session_id: $("session").value.trim() || null,
+    voice: $("voice").value || null,
+    language: $("voiceLang").value || "zh",
+  }));
+  ws.onmessage = (e) => {
+    if (typeof e.data === "string") { try { onJson(JSON.parse(e.data)); } catch (_) {} }
+    else if (playCtx) playPcm(e.data);
+  };
+  ws.onclose = () => { addEvent("语音链路已断开"); stop(); };
+  ui.muteMic.disabled = false;
+  ui.interrupt.disabled = false;
+  ui.sendText.disabled = false;
+}
+
+function stop() {
+  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  flushPlayback();
+  setActivePod("");
+  if (pendingPerm) { pendingPerm = null; ui.permModal.classList.remove("open"); }
+  if (workletNode) { workletNode.disconnect(); workletNode = null; }
+  if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
+  if (captureCtx) { captureCtx.close(); captureCtx = null; inAnalyser = null; inFreqData = null; }
+  if (playCtx) { playCtx.close(); playCtx = null; outAnalyser = null; outFreqData = null; }
+  micEnergy = 0; outEnergy = 0; lowBandEnergy = 0; vadSpeaking = false; micMuted = false;
+  ui.micDb.textContent = "0%"; ui.outDb.textContent = "0%";
+  ui.muteMic.classList.remove("muted-on");
+  ui.muteMic.textContent = "闭麦";
+  ui.start.style.display = "";
+  ui.stop.style.display = "none";
+  ui.muteMic.disabled = true;
+  ui.interrupt.disabled = true;
+  ui.sendText.disabled = true;
+  applyEmotionNow("日常");
+  setState("idle");
+}
+
+function sendOrStartWithPrompt(text) {
+  if (!text) return;
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    if (state === "speaking" || state === "thinking") {
+      ws.send(JSON.stringify({ type: "manual_interrupt" }));
+      flushPlayback();
+    }
+    ws.send(JSON.stringify({ type: "text_input", text }));
+  } else {
+    pendingQuickPrompt = text;
+    start();
+  }
+}
+
+ui.login.onclick = doLogin;
+ui.start.onclick = start;
+ui.stop.onclick = stop;
+ui.muteMic.onclick = () => {
+  if (!ws) return;
+  micMuted = !micMuted;
+  ui.muteMic.classList.toggle("muted-on", micMuted);
+  ui.muteMic.textContent = micMuted ? "已闭麦" : "闭麦";
+  updateStateCaption();
+};
+ui.interrupt.onclick = () => {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(JSON.stringify({ type: "manual_interrupt" }));
+  flushPlayback();
+  setActivePod("");
+  burstAmount = 1.0;
+  shockwaves.push({ radius: 0.25, alpha: 0.95 });
+  setState("listening");
+};
+$("voice").addEventListener("change", () => {
+  const val = $("voice").value;
+  localStorage.setItem("voice_speaker", val);
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "set_voice", voice: val }));
+});
+$("voiceLang").addEventListener("change", () => {
+  const val = $("voiceLang").value || "zh";
+  localStorage.setItem("voice_lang", val);
+  renderLangChips();
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: "set_language", language: val }));
+  }
+});
+ui.quickForm.onsubmit = (e) => {
+  e.preventDefault();
+  const txt = ui.quickText.value.trim();
+  if (!txt) return;
+  ui.quickText.value = "";
+  sendOrStartWithPrompt(txt);
+};
+document.querySelectorAll(".prompt-chip").forEach((chip) => {
+  chip.onclick = () => sendOrStartWithPrompt(chip.dataset.q);
+});
+ui.newSession.onclick = () => {
+  $("session").value = "";
+  localStorage.removeItem("voice_session");
+  ui.sessionLabel.textContent = "会话 // 新建待命";
+  while (logChartDisposers.length) { const fn = logChartDisposers.pop(); if (fn) fn(); }
+  clearNarChart();
+  closeChartModal();
+  ui.log.innerHTML = "";
+  setSubBot("会话上下文已重置，下次提问将开启全新对话", true);
+  if (ws && ws.readyState === WebSocket.OPEN) { stop(); start(); }
+};
+$("password").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); start(); }
+});
+
+// =========================================================================
+// 三维活体生物神经主脑（熔金意识核 + 玻璃脑包膜 + 暗色脑沟回分形树突）+ 水母子脑渲染引擎
+// =========================================================================
+const canvas = $("neuralCanvas");
+const ctx = canvas.getContext("2d");
+let W = 0, H = 0;
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.floor(W * dpr); canvas.height = Math.floor(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+resize();
+window.addEventListener("resize", resize);
+
+// 预生成三维脑沟回树突节点与折线连接网
+const BRAIN_NODES = [];
+const BRAIN_EDGES = [];
+(function initBrain() {
+  const N = 248, golden = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < N; i++) {
+    const u = i / (N - 1);
+    const y0 = 1 - u * 2;
+    const r0 = Math.sqrt(Math.max(0, 1 - y0 * y0));
+    const th = golden * i;
+    let x = Math.cos(th) * r0, y = y0 * 0.92, z = Math.sin(th) * r0;
+    const cleft = 1 - 0.16 * Math.exp(-Math.pow(x * 4.2, 2)) * (0.4 + 0.6 * Math.max(0, y + 0.3));
+    const gyrus = 1 + 0.12 * Math.sin(x * 8.2 + z * 5.6) * Math.cos(y * 6.8 - x * 4.3);
+    const inner = i % 4 === 0;
+    const m = inner ? (0.34 + (i % 9) / 9 * 0.40) : (0.85 * cleft * gyrus);
+    BRAIN_NODES.push({ x: x * m, y: y * m, z: z * m, inner, phase: (i * 0.7548) % (Math.PI * 2) });
+  }
+  const seen = new Set();
+  for (let i = 0; i < N; i++) {
+    const a = BRAIN_NODES[i], dists = [];
+    for (let j = 0; j < N; j++) {
+      if (i === j) continue;
+      const b = BRAIN_NODES[j];
+      const d = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+      if (d < 0.39) dists.push({ j, d });
+    }
+    dists.sort((p, q) => p.d - q.d);
+    const lim = a.inner ? 4 : 3;
+    for (let k = 0; k < Math.min(lim, dists.length); k++) {
+      const j = dists[k].j;
+      const key = i < j ? `${i}-${j}` : `${j}-${i}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        BRAIN_EDGES.push({
+          a: i, b: j,
+          w: (a.inner || BRAIN_NODES[j].inner) ? 1.32 : (0.72 + (i % 3) * 0.30),
+          ps: 0.45 + ((i * 17) % 10) * 0.08,
+          po: ((i * 31) % 100) / 100,
+        });
+      }
+    }
+  }
+})();
+
+// 星轨与水母伞盖网格
+const ORBITS = [
+  { rx: 1.08, rz: -0.32, s: 1.85 },
+  { rx: 1.18, rz: 0.38,  s: 2.15 },
+  { rx: 0.92, rz: 0.08,  s: 1.52 },
+  { rx: 1.26, rz: -0.62, s: 2.42 },
+];
+const ORBIT_LABELS = ["接线规范", "早会纪要", "设备点检", "声纹打断", "情绪感知", "热词纠错", "实时气象", "安全拦截", "工艺参数", "专家会诊"];
+const STARS = Array.from({ length: 56 }, (_, i) => ({
+  oi: i % ORBITS.length,
+  ang: (i / 56) * Math.PI * 2 + (i % 5) * 0.37,
+  sp: (i % 2 === 0 ? 1 : -1) * (0.04 + (i % 7) * 0.012),
+  rm: 0.88 + ((i * 19) % 25) / 100,
+  sz: 1.4 + (i % 4) * 0.85,
+  warm: i % 3 !== 0,
+  lbl: i < ORBIT_LABELS.length ? ORBIT_LABELS[i] : "",
+}));
+
+const JELLY_PTS = [];
+for (let lat = 0; lat <= 4; lat++) {
+  const phi = (lat / 4) * Math.PI * 0.52;
+  const cnt = lat === 0 ? 1 : 10;
+  for (let k = 0; k < cnt; k++) {
+    const th = (k / cnt) * Math.PI * 2 + lat * 0.3;
+    JELLY_PTS.push({ x: Math.sin(phi) * Math.cos(th), y: -Math.cos(phi) * 0.78, z: Math.sin(phi) * Math.sin(th) });
+  }
+}
+
+const curCol = { in: [255, 252, 235], mid: [251, 186, 32], out: [224, 86, 14] };
+function rgbaArr(arr, a) { return `rgba(${Math.round(arr[0])},${Math.round(arr[1])},${Math.round(arr[2])},${a})`; }
+
+function drawSoftStar(x, y, r, warm, alpha) {
+  const gr = r * 4.2;
+  const g = ctx.createRadialGradient(x, y, 0, x, y, gr);
+  if (warm) {
+    g.addColorStop(0, `rgba(255,250,230,${alpha * 0.95})`);
+    g.addColorStop(0.3, `rgba(245,198,105,${alpha * 0.42})`);
+    g.addColorStop(1, "rgba(245,198,105,0)");
+  } else {
+    g.addColorStop(0, `rgba(240,249,255,${alpha * 0.9})`);
+    g.addColorStop(0.32, `rgba(165,220,235,${alpha * 0.36})`);
+    g.addColorStop(1, "rgba(165,220,235,0)");
+  }
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(x, y, gr, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawJelly(px, py, podR, pod, hi, tAnim) {
+  ctx.save();
+  ctx.translate(px, py);
+  ctx.rotate(Math.sin(tAnim * 1.2 + pod.ax * 5) * 0.06);
+
+  // 水母丝状触须
+  for (let t = 0; t < 7; t++) {
+    const sp = (t / 6 - 0.5) * 2;
+    const sx = sp * podR * 0.58, sy = podR * 0.08;
+    const len = podR * (1.05 + (t % 3) * 0.24);
+    const w1 = Math.sin(tAnim * 2.1 + t * 0.9 + pod.ay * 4) * podR * 0.22;
+    const w2 = Math.cos(tAnim * 1.6 + t * 1.2) * podR * 0.28;
+    const gd = ctx.createLinearGradient(sx, sy, sx + w2, sy + len);
+    const ba = hi ? 0.62 : 0.28;
+    gd.addColorStop(0, hi ? rgbaArr(pod.color, ba) : `rgba(226,232,240,${ba})`);
+    gd.addColorStop(0.6, `rgba(203,213,225,${ba * 0.45})`);
+    gd.addColorStop(1, "rgba(203,213,225,0)");
+    ctx.strokeStyle = gd;
+    ctx.lineWidth = hi ? 1.35 : 0.95;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.bezierCurveTo(sx + w1, sy + len * 0.38, sx - w1 * 0.6 + w2, sy + len * 0.72, sx + w2, sy + len);
+    ctx.stroke();
+  }
+
+  // 半透明银灰伞盖雾体
+  const dg = ctx.createRadialGradient(0, -podR * 0.18, podR * 0.05, 0, -podR * 0.1, podR * 1.08);
+  dg.addColorStop(0, hi ? rgbaArr(pod.color, 0.58) : "rgba(241,245,249,0.34)");
+  dg.addColorStop(0.5, hi ? "rgba(226,232,240,0.24)" : "rgba(148,163,184,0.14)");
+  dg.addColorStop(1, "rgba(15,23,42,0)");
+  ctx.fillStyle = dg;
+  ctx.beginPath();
+  ctx.arc(0, -podR * 0.12, podR * 1.05, 0, Math.PI * 2);
+  ctx.fill();
+
+  const rot = tAnim * 0.35 + pod.ax * 3;
+  const cR = Math.cos(rot), sR = Math.sin(rot);
+  const proj = JELLY_PTS.map((pt) => {
+    const rx = pt.x * cR - pt.z * sR;
+    const rz = pt.x * sR + pt.z * cR;
+    return { x: rx * podR * 0.88, y: (pt.y + rz * 0.22) * podR * 0.88 };
+  });
+
+  ctx.strokeStyle = hi ? "rgba(248,250,252,0.42)" : "rgba(203,213,225,0.22)";
+  ctx.lineWidth = 0.7;
+  for (let i = 0; i < proj.length; i++) {
+    for (let j = i + 1; j < proj.length; j++) {
+      if (Math.hypot(proj[i].x - proj[j].x, proj[i].y - proj[j].y) < podR * 0.46) {
+        ctx.beginPath();
+        ctx.moveTo(proj[i].x, proj[i].y);
+        ctx.lineTo(proj[j].x, proj[j].y);
+        ctx.stroke();
+      }
+    }
+  }
+
+  // 悬停或激活时爆开子节点星云
+  if (hi) {
+    const dir = pod.ax >= 0 ? -1 : 1;
+    pod.subNodes.forEach((name, idx) => {
+      const fa = ((idx / (pod.subNodes.length - 1)) - 0.5) * 1.45 + (dir > 0 ? 0.15 : Math.PI - 0.15);
+      const dist = podR * (1.55 + (idx % 2) * 0.42);
+      const nx = Math.cos(fa) * dist, ny = Math.sin(fa) * dist * 0.72 - podR * 0.2;
+      ctx.strokeStyle = rgbaArr(pod.color, 0.35);
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.moveTo(0, -podR * 0.1);
+      ctx.quadraticCurveTo(nx * 0.5, ny - 10, nx, ny);
+      ctx.stroke();
+      drawSoftStar(nx, ny, 2.2, true, 0.92);
+      ctx.font = '11px "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = "rgba(241,245,249,0.9)";
+      ctx.textAlign = Math.cos(fa) >= 0 ? "left" : "right";
+      ctx.fillText(name, nx + (Math.cos(fa) >= 0 ? 7 : -7), ny + 4);
+    });
+  }
+  ctx.restore();
+}
+
+let lastAt = performance.now(), tAnim = 0, fpsAcc = 0, fpsCnt = 0, fpsStamp = performance.now();
+
+function render(now) {
+  requestAnimationFrame(render);
+  const rawDt = Math.min(0.05, Math.max(0.001, (now - lastAt) / 1000));
+  lastAt = now;
+
+  fpsAcc += rawDt; fpsCnt++;
+  if (now - fpsStamp >= 700) {
+    const fps = Math.round(fpsCnt / Math.max(0.001, fpsAcc));
+    ui.narStats.textContent = `6 个神经子脑 · 134 工业热词 · 24 千赫声学流 · 帧率 ${fps} 帧`;
+    fpsAcc = 0; fpsCnt = 0; fpsStamp = now;
+  }
+
+  if (playCtx && emotionTimeline.length > 0) {
+    while (emotionTimeline.length > 0 && playCtx.currentTime >= emotionTimeline[0].at - 0.015) {
+      applyEmotionNow(emotionTimeline.shift().emotion);
+    }
+  }
+
+  const isThink = state === "thinking" || state === "connecting";
+  const isListen = state === "listening" && !micMuted;
+  const dt = pauseMotion ? rawDt * 0.03 : rawDt;
+  tAnim += dt * (isThink ? 1.85 : (state === "speaking" ? 1.45 : (vadSpeaking ? 1.3 : 0.72)));
+
+  let palKey = "idle";
+  if (state === "speaking") palKey = EMOTION_MAP[currentEmotion] || "idle";
+  else if (isThink) palKey = "thinking";
+  else if (isListen && (vadSpeaking || micEnergy > 0.06)) palKey = "listening";
+  const targetPal = CORE_PALETTES[palKey] || CORE_PALETTES.idle;
+  const kCol = 1 - Math.exp(-5.5 * rawDt);
+  for (let c = 0; c < 3; c++) {
+    curCol.in[c] += (targetPal.in[c] - curCol.in[c]) * kCol;
+    curCol.mid[c] += (targetPal.mid[c] - curCol.mid[c]) * kCol;
+    curCol.out[c] += (targetPal.out[c] - curCol.out[c]) * kCol;
+  }
+
+  if (bootProgress < 1) bootProgress = Math.min(1, bootProgress + rawDt * 1.15);
+  if (burstAmount > 0.001) burstAmount *= Math.exp(-5.8 * rawDt);
+  else burstAmount = 0;
+
+  const kPtr = 1 - Math.exp(-4.5 * rawDt);
+  smoothPtrX += (pointerX - smoothPtrX) * kPtr;
+  smoothPtrY += (pointerY - smoothPtrY) * kPtr;
+
+  if (outAnalyser && outFreqData && state === "speaking") {
+    outAnalyser.getByteFrequencyData(outFreqData);
+    let sAll = 0, sLow = 0;
+    for (let i = 0; i < 48; i++) { sAll += outFreqData[i]; if (i < 10) sLow += outFreqData[i]; }
+    outEnergy = outEnergy * 0.5 + (sAll / (48 * 255)) * 0.5;
+    lowBandEnergy = lowBandEnergy * 0.45 + (sLow / (10 * 255)) * 0.55;
+  } else {
+    outEnergy *= Math.exp(-8 * rawDt);
+    lowBandEnergy *= Math.exp(-8 * rawDt);
+  }
+  ui.outDb.textContent = Math.min(100, Math.round(outEnergy * 135)) + "%";
+  if (inAnalyser && inFreqData && isListen) inAnalyser.getByteFrequencyData(inFreqData);
+
+  const activeEnergy = state === "speaking" ? Math.max(outEnergy * 1.5, 0.14)
+    : (isListen ? micEnergy : (isThink ? 0.38 + Math.sin(tAnim * 3.6) * 0.14 : 0.06));
+
+  ctx.clearRect(0, 0, W, H);
+  const isTerminal = document.body.dataset.view === "terminal";
+  const showPods = !isTerminal && W >= 860;
+  const cx = W * (isTerminal ? 0.36 : 0.54) + smoothPtrX * 10;
+  const cy = H * 0.43 + smoothPtrY * 8;
+  const brainR = Math.min(W, H) * (showPods ? 0.142 : 0.19);
+  const bootEase = 1 - Math.pow(1 - bootProgress, 3);
+
+  // 1. 外围三维星轨与突触微星
+  ctx.save();
+  ctx.translate(cx, cy);
+  ORBITS.forEach((orb) => {
+    ctx.save();
+    ctx.rotate(orb.rz + smoothPtrX * 0.04);
+    ctx.scale(1, Math.max(0.24, Math.cos(orb.rx + smoothPtrY * 0.05)));
+    ctx.strokeStyle = "rgba(226,232,240,0.065)";
+    ctx.lineWidth = 0.85;
+    ctx.beginPath();
+    ctx.arc(0, 0, brainR * orb.s, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  });
+
+  const starPts = [];
+  for (let i = 0; i < STARS.length; i++) {
+    const st = STARS[i], orb = ORBITS[st.oi];
+    const ang = st.ang + tAnim * st.sp;
+    const ro = brainR * orb.s * st.rm;
+    const ox = Math.cos(ang) * ro, oy = Math.sin(ang) * ro * Math.cos(orb.rx);
+    const sx = ox * Math.cos(orb.rz) - oy * Math.sin(orb.rz);
+    const sy = ox * Math.sin(orb.rz) + oy * Math.cos(orb.rz);
+    starPts.push({ x: sx, y: sy });
+    drawSoftStar(sx, sy, st.sz, st.warm, (0.55 + 0.45 * Math.sin(tAnim * 1.8 + i)) * 0.82 * bootEase);
+    if (showPods && st.lbl) {
+      ctx.font = '10px "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = "rgba(148,163,184,0.48)";
+      ctx.textAlign = "left";
+      ctx.fillText(st.lbl, sx + 7, sy + 3);
+    }
+  }
+  ctx.strokeStyle = "rgba(226,232,240,0.042)";
+  ctx.lineWidth = 0.65;
+  for (let i = 0; i < starPts.length; i++) {
+    for (let j = i + 1; j < starPts.length; j++) {
+      if (Math.hypot(starPts[i].x - starPts[j].x, starPts[i].y - starPts[j].y) < brainR * 0.85) {
+        ctx.beginPath();
+        ctx.moveTo(starPts[i].x, starPts[i].y);
+        ctx.lineTo(starPts[j].x, starPts[j].y);
+        ctx.stroke();
+      }
+    }
+  }
+  ctx.restore();
+
+  // 2. 六只水母子脑与柔光主神经束
+  if (showPods) {
+    const spanX = Math.min(W * 0.43, brainR * 3.5);
+    const spanY = Math.min(H * 0.36, brainR * 2.45);
+    const podR = Math.max(28, brainR * 0.44);
+
+    NEURAL_PODS.forEach((pod) => {
+      const px = cx + pod.ax * 2.55 * spanX - smoothPtrX * 6;
+      const py = cy + pod.ay * 2.35 * spanY - smoothPtrY * 5;
+      const cardEl = podCardEls.get(pod.key);
+      if (cardEl) {
+        cardEl.style.left = px + "px";
+        cardEl.style.top = (py + podR * 0.45) + "px";
+      }
+
+      const hi = activeCategory === pod.key || hoveredPodKey === pod.key;
+      const dir = Math.atan2(py - cy, px - cx);
+      const sx = cx + Math.cos(dir) * (brainR * 0.72);
+      const sy = cy + Math.sin(dir) * (brainR * 0.72);
+      const cpx = (sx + px) * 0.5 + Math.sin(dir) * 24;
+      const cpy = (sy + py) * 0.5 - Math.cos(dir) * 18;
+
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      const ga = hi ? 0.52 : 0.22;
+      const og = ctx.createLinearGradient(sx, sy, px, py);
+      og.addColorStop(0, rgbaArr(curCol.mid, ga));
+      og.addColorStop(0.5, rgbaArr(pod.color, ga * 0.9));
+      og.addColorStop(1, rgbaArr(pod.color, ga * 0.4));
+      ctx.strokeStyle = og;
+      ctx.lineWidth = hi ? 7.5 : 4.5;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.quadraticCurveTo(cpx, cpy, px, py);
+      ctx.stroke();
+
+      const cg = ctx.createLinearGradient(sx, sy, px, py);
+      cg.addColorStop(0, `rgba(255,252,240,${hi ? 0.95 : 0.65})`);
+      cg.addColorStop(0.6, rgbaArr(pod.color, hi ? 0.92 : 0.58));
+      cg.addColorStop(1, `rgba(241,245,249,${hi ? 0.8 : 0.38})`);
+      ctx.strokeStyle = cg;
+      ctx.lineWidth = hi ? 1.9 : 1.15;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.quadraticCurveTo(cpx, cpy, px, py);
+      ctx.stroke();
+
+      const pCnt = hi ? 4 : 2;
+      for (let p = 0; p < pCnt; p++) {
+        const rt = (tAnim * (hi ? 0.95 : 0.36) + p / pCnt + pod.ax + 1) % 1;
+        const t = isListen ? (1 - rt) : rt, it = 1 - t;
+        const dx = it * it * sx + 2 * it * t * cpx + t * t * px;
+        const dy = it * it * sy + 2 * it * t * cpy + t * t * py;
+        drawSoftStar(dx, dy, hi ? 2.6 : 1.6, true, hi ? 0.98 : 0.72);
+      }
+      ctx.restore();
+
+      drawJelly(px, py, podR, pod, hi, tAnim);
+    });
+  }
+
+  // 3. 中央活体生物神经主脑
+  ctx.save();
+  ctx.translate(cx, cy);
+  const curR = brainR * (1 + Math.sin(tAnim * 1.9) * 0.022 + lowBandEnergy * 0.16 + activeEnergy * 0.08) * (0.78 + bootEase * 0.22);
+
+  // 背景暖雾光晕
+  const bgHalo = ctx.createRadialGradient(0, curR * 0.08, curR * 0.1, 0, 0, curR * 2.15);
+  bgHalo.addColorStop(0, rgbaArr(curCol.out, 0.26 + activeEnergy * 0.2));
+  bgHalo.addColorStop(0.45, "rgba(180,140,95,0.07)");
+  bgHalo.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = bgHalo;
+  ctx.beginPath();
+  ctx.arc(0, 0, curR * 2.15, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 半透明乳白脑叶包膜
+  [
+    { x: -curR * 0.16, y: -curR * 0.06, r: curR * 0.92 },
+    { x:  curR * 0.16, y: -curR * 0.04, r: curR * 0.92 },
+    { x: 0,            y:  curR * 0.08, r: curR * 0.88 },
+  ].forEach((lb) => {
+    const mb = ctx.createRadialGradient(lb.x - lb.r * 0.18, lb.y - lb.r * 0.2, lb.r * 0.05, lb.x, lb.y, lb.r);
+    mb.addColorStop(0, "rgba(241,245,249,0.21)");
+    mb.addColorStop(0.62, "rgba(203,213,225,0.14)");
+    mb.addColorStop(0.88, "rgba(226,232,240,0.08)");
+    mb.addColorStop(1, "rgba(226,232,240,0)");
+    ctx.fillStyle = mb;
+    ctx.beginPath();
+    ctx.arc(lb.x, lb.y, lb.r, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // 中心偏下炽热自发光熔融意识核 + 液态光滴轴突丝
+  const fx = curR * 0.04, fy = curR * 0.18;
+  const fScale = 1 + activeEnergy * 0.38 + lowBandEnergy * 0.28;
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  const fo = ctx.createRadialGradient(fx, fy, 0, fx, fy, curR * 0.95 * fScale);
+  fo.addColorStop(0, rgbaArr(curCol.mid, 0.68));
+  fo.addColorStop(0.38, rgbaArr(curCol.out, 0.42));
+  fo.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = fo;
+  ctx.beginPath();
+  ctx.arc(fx, fy, curR * 0.95 * fScale, 0, Math.PI * 2);
+  ctx.fill();
+
+  const fc = ctx.createRadialGradient(fx, fy, 0, fx, fy, curR * 0.44 * fScale);
+  fc.addColorStop(0, rgbaArr(curCol.in, 0.98));
+  fc.addColorStop(0.42, rgbaArr(curCol.mid, 0.88));
+  fc.addColorStop(1, "rgba(251,146,60,0)");
+  ctx.fillStyle = fc;
+  ctx.beginPath();
+  ctx.arc(fx, fy, curR * 0.44 * fScale, 0, Math.PI * 2);
+  ctx.fill();
+
+  for (let k = 0; k < 6; k++) {
+    const ba = 0.55 + k * 0.48 + Math.sin(tAnim * 1.4 + k) * 0.15;
+    const tl = curR * (0.36 + (k % 3) * 0.15) * (1 + activeEnergy * 0.25);
+    const ex = fx + Math.cos(ba) * tl, ey = fy + Math.sin(ba) * tl;
+    ctx.strokeStyle = rgbaArr(curCol.in, 0.72);
+    ctx.lineWidth = k === 0 ? 2.1 : 1.2;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy);
+    ctx.quadraticCurveTo(fx + Math.cos(ba - 0.3) * tl * 0.55, fy + Math.sin(ba - 0.3) * tl * 0.55, ex, ey);
+    ctx.stroke();
+    ctx.fillStyle = rgbaArr(curCol.mid, 0.9);
+    ctx.beginPath();
+    ctx.arc(ex, ey, k === 0 ? 2.6 : 1.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // 暗炭褐色三维分形脑沟回树突折线网（赋予真实大脑沟回剪影层次）
+  const rY = tAnim * 0.26 + smoothPtrX * 0.24;
+  const rX = Math.sin(tAnim * 0.19) * 0.22 - smoothPtrY * 0.18;
+  const cY = Math.cos(rY), sY = Math.sin(rY), cX = Math.cos(rX), sX = Math.sin(rX);
+  const bins = state === "speaking" ? outFreqData : (isListen ? inFreqData : null);
+
+  const proj = BRAIN_NODES.map((n, i) => {
+    const disp = bins ? (bins[i % 32] / 255) * 0.14 : 0;
+    const w = 1 + disp + Math.sin(tAnim * 2.4 + n.phase) * 0.025 + burstAmount * 0.42;
+    const nx = n.x * w, ny = n.y * w, nz = n.z * w;
+    const x1 = nx * cY - nz * sY, z1 = nx * sY + nz * cY;
+    const y2 = ny * cX - z1 * sX, z2 = ny * sX + z1 * cX;
+    const p = 2.9 / Math.max(0.8, 2.9 - z2);
+    return { sx: x1 * curR * p, sy: y2 * curR * p, z: z2 };
+  });
+
+  for (let e = 0; e < BRAIN_EDGES.length; e++) {
+    const ed = BRAIN_EDGES[e], pa = proj[ed.a], pb = proj[ed.b];
+    const az = (pa.z + pb.z) * 0.5;
+    const df = Math.hypot((pa.sx + pb.sx) * 0.5 - fx, (pa.sy + pb.sy) * 0.5 - fy) / Math.max(1, curR);
+
+    if (az < -0.1) { ctx.strokeStyle = `rgba(55,58,66,${0.24 * bootEase})`; ctx.lineWidth = ed.w * 0.7; }
+    else if (df < 0.46) { ctx.strokeStyle = `rgba(38,22,10,${0.82 * bootEase})`; ctx.lineWidth = ed.w * 1.28; }
+    else { ctx.strokeStyle = `rgba(18,18,22,${0.76 * bootEase})`; ctx.lineWidth = ed.w * 1.08; }
+
+    ctx.beginPath();
+    ctx.moveTo(pa.sx, pa.sy);
+    ctx.lineTo(pb.sx, pb.sy);
+    ctx.stroke();
+
+    if (e % 7 === 0 && az > -0.2) {
+      const pt = (tAnim * ed.ps + ed.po) % 1;
+      const px = pa.sx + (pb.sx - pa.sx) * pt, py = pa.sy + (pb.sy - pa.sy) * pt;
+      ctx.fillStyle = df < 0.65 ? rgbaArr(curCol.mid, 0.92) : "rgba(241,245,249,0.75)";
+      ctx.beginPath();
+      ctx.arc(px, py, 1.45 + activeEnergy * 0.9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  for (let i = 0; i < proj.length; i += 2) {
+    if (proj[i].z < 0) continue;
+    ctx.fillStyle = "rgba(20,18,18,0.72)";
+    ctx.beginPath();
+    ctx.arc(proj[i].sx, proj[i].sy, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  for (let i = shockwaves.length - 1; i >= 0; i--) {
+    const sw = shockwaves[i];
+    sw.radius += rawDt * 2.2;
+    sw.alpha *= Math.exp(-4.0 * rawDt);
+    ctx.strokeStyle = rgbaArr(curCol.mid, sw.alpha * 0.75);
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(0, 0, curR * sw.radius * 1.85, 0, Math.PI * 2);
+    ctx.stroke();
+    if (sw.alpha < 0.025) shockwaves.splice(i, 1);
+  }
+  ctx.restore();
+}
+requestAnimationFrame(render);
+</script>
+</body>
+</html>

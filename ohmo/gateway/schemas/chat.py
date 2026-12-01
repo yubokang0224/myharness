@@ -43,6 +43,10 @@ class MessageRequest(BaseModel):
     response_format: Literal["text", "json"] = "text"
     persist_mode: Literal["session", "log", "none"] | None = None
     kb: KbPreference | None = None
+    # 语音对话模式：为本轮追加口语化输出约束（短句、不用 Markdown），不写入会话历史
+    voice_mode: bool = False
+    # 语音对话目标语种（zh / en / ja / ko），用于引导智能体跨语种检索后以目标外语口语作答
+    voice_lang: str | None = Field(default=None, max_length=16)
 
 
 class PermissionRequestInfo(BaseModel):
@@ -64,10 +68,20 @@ class MessageSyncResponse(BaseModel):
     recoverable: bool | None = None
 
 
+class ExecutionStepInfo(BaseModel):
+    """单轮问答中的单个执行步骤（本步思考判断 + 本步调用的工具列表）。"""
+
+    step_index: int
+    thinking: str | None = None
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class MessageInfo(BaseModel):
     id: str
     role: Literal["user", "assistant"]
     content: str
+    thinking: str | None = None
+    steps: list[ExecutionStepInfo] = Field(default_factory=list)
     created_at: float
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
     attachments: list[dict[str, Any]] = Field(default_factory=list)
@@ -95,6 +109,11 @@ class ArtifactInfo(BaseModel):
 # SSE event payloads (serialized to JSON in the `data:` field)
 class SSETextDelta(BaseModel):
     event: Literal["text_delta"] = "text_delta"
+    text: str
+
+
+class SSEThinkingDelta(BaseModel):
+    event: Literal["thinking_delta"] = "thinking_delta"
     text: str
 
 

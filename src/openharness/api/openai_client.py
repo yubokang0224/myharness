@@ -358,7 +358,13 @@ class OpenAICompatibleClient:
         extra = {}
         if self._reasoning_mode != "auto":
             if "qwen" in request.model.lower():
-                extra["enable_thinking"] = self._reasoning_mode == "enabled"
+                enable_thinking = self._reasoning_mode == "enabled"
+                if "dashscope" in self._base_url.lower():
+                    # 阿里云百炼：顶层 enable_thinking
+                    extra["enable_thinking"] = enable_thinking
+                else:
+                    # vLLM / SGLang 等自部署服务：通过对话模板参数控制思考
+                    extra["chat_template_kwargs"] = {"enable_thinking": enable_thinking}
             elif "glm" in request.model.lower():
                 mode = (
                     "enabled"

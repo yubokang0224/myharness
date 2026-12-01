@@ -72,15 +72,37 @@ class GrepTool(BaseTool):
             return _format_rg_result(matches, arguments.timeout_seconds)
 
         # Python fallback (kept for portability).
+        # 在后台线程执行并强制超时：同步遍历大目录会阻塞事件循环，导致整个网关无响应。
         return ToolResult(
-            output=_python_grep_files(
+            output=await _python_grep_files_async(
                 paths=root.glob(arguments.file_glob),
                 pattern=arguments.pattern,
                 case_sensitive=arguments.case_sensitive,
                 limit=arguments.limit,
                 display_base=root,
+                timeout_seconds=arguments.timeout_seconds,
             )
         )
+
+
+# Python 兜底搜索时跳过的目录（依赖、缓存、版本库、模型等），避免扫描海量无关文件
+_SKIP_DIR_NAMES = frozenset(
+    {".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache",
+     ".pytest_cache", ".ruff_cache", "site-packages", "dist", "build", ".tools", "models"}
+)
+
+
+async def _python_grep_files_async(*, timeout_seconds: int, **kwargs) -> str:
+    """在线程中执行 Python 兜底搜索，超时后返回已收集的部分结果。"""
+    import threading
+
+    stop = threading.Event()
+    task = asyncio.to_thread(_python_grep_files, stop_event=stop, **kwargs)
+    try:
+        return await asyncio.wait_for(task, timeout=timeout_seconds)
+    except asyncio.TimeoutError:
+        stop.set()
+        return f"(search timed out after {timeout_seconds}s; narrow the root or file_glob)"
 
 
 def _display_base(path: Path, cwd: Path) -> Path:
@@ -98,6 +120,7 @@ def _python_grep_files(
     case_sensitive: bool,
     limit: int,
     display_base: Path,
+    stop_event=None,
 ) -> str:
     # Python fallback (kept for portability).
     flags = 0 if case_sensitive else re.IGNORECASE
@@ -110,6 +133,10 @@ def _python_grep_files(
     for path in paths:
         if len(collected) >= limit:
             break
+        if stop_event is not None and stop_event.is_set():
+            break
+        if any(part in _SKIP_DIR_NAMES for part in _relative_dir_parts(path, display_base)):
+            continue
         if not path.is_file():
             continue
         try:
@@ -128,6 +155,14 @@ def _python_grep_files(
     if not collected:
         return "(no matches)"
     return "\n".join(collected)
+
+
+def _relative_dir_parts(path: Path, base: Path) -> tuple[str, ...]:
+    """返回文件相对搜索根目录的上级目录各段；不在根目录下时返回空。"""
+    try:
+        return path.relative_to(base).parts[:-1]
+    except ValueError:
+        return ()
 
 
 def _resolve_path(base: Path, candidate: str | None) -> Path:
