@@ -22,7 +22,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from pypinyin import Style, lazy_pinyin
 
 from openharness.config import load_settings
@@ -40,7 +40,8 @@ from openharness.utils.trace import get_trace_id
 logger = logging.getLogger(__name__)
 
 _DIRECTORY_CACHE_TTL_SECONDS = 600.0
-_DRAFT_TTL_SECONDS = 900.0
+_LOOKUP_TRACE_TTL_SECONDS = 600.0
+_DEDUPE_SENT_TTL_SECONDS = 120.0
 _DING_TOKEN_SKEW_SECONDS = 120.0
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _MOBILE_CLEAN_RE = re.compile(r"[^\d]")
@@ -59,24 +60,8 @@ class EmployeeRecord:
     mobile: str
     ding_userid: str
     pinyin_full: str
+    pinyin_fuzzy: str
     pinyin_initials: str
-
-
-@dataclass
-class NotificationDraft:
-    """待用户确认的通知草稿（绑定创建轮次追踪号，禁止同轮自建自发）。"""
-
-    draft_id: str
-    channel: Literal["dingtalk", "email", "both"]
-    recipients: list[EmployeeRecord]
-    cc_recipients: list[EmployeeRecord]
-    title: str
-    content: str
-    created_at: float
-    created_trace_id: str | None
-    agent_name: str
-    sent: bool = False
-    sent_at: float | None = None
 
 
 _directory_lock = asyncio.Lock()
@@ -84,8 +69,9 @@ _cached_employees: list[EmployeeRecord] = []
 _cached_by_id: dict[str, EmployeeRecord] = {}
 _directory_expires_at: float = 0.0
 
-_draft_lock = threading.Lock()
-_notification_drafts: dict[str, NotificationDraft] = {}
+_guard_lock = threading.Lock()
+_recent_lookup_traces: dict[str, float] = {}
+_recent_sent_keys: dict[str, float] = {}
 
 _ding_cache_lock = threading.Lock()
 _ding_v1_token_cache: dict[str, tuple[str, float]] = {}
@@ -93,14 +79,30 @@ _ding_oapi_token_cache: dict[str, tuple[str, float]] = {}
 _mobile_to_ding_userid_cache: dict[tuple[str, str], str] = {}
 
 
-def _to_pinyin_keys(text: str) -> tuple[str, str]:
-    """生成中文姓名的无声调全拼与首字母串，用于语音同音字容错匹配。"""
+def _fuzzy_syllable(syl: str) -> str:
+    """对单字拼音做平翘舌与前后鼻音归一化（兼容“俞晨/虞城/于村”等常见语音识别偏差）。"""
+    s = syl.lower()
+    for src, dst in (("zh", "z"), ("ch", "c"), ("sh", "s")):
+        if s.startswith(src):
+            s = dst + s[len(src) :]
+            break
+    for src, dst in (("ing", "in"), ("eng", "en"), ("ang", "an"), ("un", "en")):
+        if s.endswith(src) and len(s) > len(src):
+            s = s[: -len(src)] + dst
+            break
+    return s
+
+
+def _to_pinyin_keys(text: str) -> tuple[str, str, str]:
+    """生成中文姓名的无声调全拼、前后鼻音模糊音节串与首字母串。"""
     cleaned = re.sub(r"\s+", "", text or "")
     if not cleaned:
-        return "", ""
-    full = "".join(lazy_pinyin(cleaned, style=Style.NORMAL)).lower()
+        return "", "", ""
+    syllables = [s.lower() for s in lazy_pinyin(cleaned, style=Style.NORMAL)]
+    full = "".join(syllables)
+    fuzzy = "|".join(_fuzzy_syllable(s) for s in syllables)
     initials = "".join(lazy_pinyin(cleaned, style=Style.FIRST_LETTER)).lower()
-    return full, initials
+    return full, fuzzy, initials
 
 
 def _mask_email(email_addr: str) -> str:
@@ -162,7 +164,7 @@ def _parse_employee_row(row: dict[str, Any]) -> EmployeeRecord | None:
     ding_uid = str(
         row.get("dingUserID") or row.get("DingUserID") or row.get("dingUserId") or ""
     ).strip()
-    py_full, py_init = _to_pinyin_keys(emp_name)
+    py_full, py_fuzzy, py_init = _to_pinyin_keys(emp_name)
 
     return EmployeeRecord(
         emp_id=emp_id,
@@ -174,6 +176,7 @@ def _parse_employee_row(row: dict[str, Any]) -> EmployeeRecord | None:
         mobile=mobile,
         ding_userid=ding_uid,
         pinyin_full=py_full,
+        pinyin_fuzzy=py_fuzzy,
         pinyin_initials=py_init,
     )
 
@@ -291,28 +294,13 @@ def _resolve_enabled_dingtalk_bot() -> dict[str, Any] | None:
     return None
 
 
-def _search_employees(
-    directory: list[EmployeeRecord],
+def _search_pool(
+    pool: list[EmployeeRecord],
     *,
-    query: str,
-    department: str = "",
+    q: str,
+    q_py_full: str,
+    q_py_fuzzy: str,
 ) -> tuple[list[EmployeeRecord], str]:
-    """按精确姓名/工号 -> 拼音同音匹配 -> 模糊包含三层阶梯检索员工。"""
-    q = re.sub(r"\s+", "", (query or "").strip())
-    dept_kw = (department or "").strip().lower()
-    if not q:
-        return [], "none"
-
-    pool = directory
-    if dept_kw:
-        filtered = [
-            r
-            for r in directory
-            if dept_kw in r.department.lower() or dept_kw in r.position.lower()
-        ]
-        if filtered:
-            pool = filtered
-
     # 第一层：姓名或工号精确一致
     exact = [
         r
@@ -322,20 +310,28 @@ def _search_employees(
     if exact:
         return exact, "exact"
 
-    # 第二层：无声调全拼完全一致（解决语音识别同音错字，如“袁越”匹配“袁跃”）
-    q_py_full, q_py_init = _to_pinyin_keys(q)
+    # 第二层：无声调全拼完全一致（如“于晨”匹配“俞晨”）
     if q_py_full and len(q) >= 2:
-        homophones = [r for r in pool if r.pinyin_full == q_py_full]
+        homophones = [r for r in pool if len(r.emp_name) == len(q) and r.pinyin_full == q_py_full]
+        if not homophones:
+            homophones = [r for r in pool if r.pinyin_full == q_py_full]
         if homophones:
             return homophones, "homophone"
 
-    # 第三层：姓名子串、工号子串或首字母匹配
+    # 第三层：前后鼻音与平翘舌近音匹配（如“虞城 / 于村”匹配“俞晨”）
+    if q_py_fuzzy and len(q) >= 2:
+        near_matches = [
+            r for r in pool if len(r.emp_name) == len(q) and r.pinyin_fuzzy == q_py_fuzzy
+        ]
+        if near_matches:
+            return near_matches[:15], "homophone"
+
+    # 第四层：姓名子串、工号子串或首字母匹配
     fuzzy: list[EmployeeRecord] = []
     q_lower = q.lower()
     for r in pool:
         if (
-            q in r.emp_name
-            or r.emp_name in q
+            (len(q) >= 2 and (q in r.emp_name or r.emp_name in q))
             or (r.emp_code and q_lower in r.emp_code.lower())
             or (len(q_lower) >= 2 and r.pinyin_initials == q_lower)
         ):
@@ -344,6 +340,36 @@ def _search_employees(
         return fuzzy[:15], "fuzzy"
 
     return [], "none"
+
+
+def _search_employees(
+    directory: list[EmployeeRecord],
+    *,
+    query: str,
+    department: str = "",
+) -> tuple[list[EmployeeRecord], str]:
+    """按精确姓名/工号 -> 全拼同音 -> 前后鼻音/平翘舌近音 -> 模糊包含四层阶梯检索员工。"""
+    q = re.sub(r"\s+", "", (query or "").strip())
+    raw_dept = (department or "").strip().lower()
+    dept_kw = re.sub(r"(事业部|部门|中心|车间|科室|小组|部|组|科|室)$", "", raw_dept).strip() or raw_dept
+    if not q:
+        return [], "none"
+
+    q_py_full, q_py_fuzzy, _ = _to_pinyin_keys(q)
+
+    if dept_kw:
+        filtered = [
+            r
+            for r in directory
+            if dept_kw in r.department.lower() or dept_kw in r.position.lower()
+        ]
+        if filtered:
+            hits, mode = _search_pool(filtered, q=q, q_py_full=q_py_full, q_py_fuzzy=q_py_fuzzy)
+            if hits:
+                return hits, mode
+
+    # 若未指定部门，或部门名称存在简称偏差导致池内无结果，则在全公司在职池中兜底检索
+    return _search_pool(directory, q=q, q_py_full=q_py_full, q_py_fuzzy=q_py_fuzzy)
 
 
 def _format_candidate_card(rec: EmployeeRecord, *, ding_bot_configured: bool) -> dict[str, Any]:
@@ -554,7 +580,7 @@ def _send_smtp_fallback(
     msg["To"] = ", ".join(to_addrs)
     if cc_addrs:
         msg["Cc"] = ", ".join(cc_addrs)
-    msg["Subject"] = Header(subject, "utf-8")
+    msg["Subject"] = str(Header(subject, "utf-8"))
     msg.attach(MIMEText(html_body, "html", "utf-8"))
 
     all_rcpts = list(dict.fromkeys(to_addrs + cc_addrs))
@@ -656,12 +682,13 @@ class EmployeeContactLookupInput(BaseModel):
 
 
 class EmployeeContactLookupTool(BaseTool):
-    """在制造执行系统员工档案中检索收件人邮箱与钉钉可用状态（支持同音字纠错与重名消歧）。"""
+    """在制造执行系统员工档案中检索员工身份、部门、邮箱与钉钉状态（支持同音字及前后鼻音纠错）。"""
 
     name = "employee_contact_lookup"
     description = (
-        "在企业员工档案中按姓名（自动兼容语音识别同音错字）或工号查找员工，返回脱敏身份信息、"
-        "电子邮箱就绪状态与钉钉单聊可用状态。给同事发邮件或发钉钉提醒前必须先调用本工具定位收件人。"
+        "在企业全量在职员工档案中按姓名（自动兼容语音识别同音错字、前后鼻音与平翘舌偏差，如“虞城/于村 -> 俞晨”）或工号查找员工，"
+        "返回员工准确姓名、emp_id、工号、所属部门、岗位及邮箱/钉钉就绪状态。"
+        "凡涉及按人名查找公司员工（无论是查某人报工、考勤、项目台账，还是发邮件/发钉钉提醒），均应优先调用本工具核准准确姓名与工号！"
     )
     input_model = EmployeeContactLookupInput
 
@@ -723,6 +750,11 @@ class EmployeeContactLookupTool(BaseTool):
                 "candidates": cards,
             }
 
+        cur_trace = get_trace_id()
+        if cur_trace:
+            with _guard_lock:
+                _recent_lookup_traces[cur_trace] = time.monotonic()
+
         return ToolResult(
             output=json.dumps(payload, ensure_ascii=False, indent=2),
             metadata={"employee_lookup": True, "count": len(cards)},
@@ -730,53 +762,36 @@ class EmployeeContactLookupTool(BaseTool):
 
 
 class EmployeeNotifyInput(BaseModel):
-    """两阶段受控员工通知参数。"""
+    """受控员工通知发送参数（须先向用户展示或口头播报草稿，获得用户单次确认后再调用）。"""
 
-    action: Literal["prepare", "send"] = Field(
-        description=(
-            "执行阶段：'prepare' 生成待确认草稿并返回 draft_id（发送前必调）；"
-            "'send' 在下一轮收到用户明确同意后凭 draft_id 正式发出。"
-        )
-    )
-    draft_id: str | None = Field(
-        default=None,
-        description="仅当 action='send' 时必填，传入上一轮 prepare 生成的草稿编号",
-    )
-    channel: Literal["dingtalk", "email", "both"] | None = Field(
-        default=None,
-        description="通知渠道：'dingtalk'（钉钉单聊卡片）、'email'（企业邮件）或 'both'（双发），prepare 时必填",
+    model_config = ConfigDict(extra="ignore")
+
+    channel: Literal["dingtalk", "email", "both"] = Field(
+        description="通知渠道：'dingtalk'（钉钉单聊卡片）、'email'（企业邮件）或 'both'（双发）"
     )
     recipient_emp_ids: list[str] = Field(
-        default_factory=list,
-        description="主收件人 emp_id 列表（来自 employee_contact_lookup 返回的 emp_id），prepare 时必填",
+        description="主收件人 emp_id 列表（来自 employee_contact_lookup 返回的 emp_id，严禁传姓名或猜测）"
     )
     cc_emp_ids: list[str] = Field(
         default_factory=list,
         description="可选，邮件抄送人 emp_id 列表",
     )
-    title: str | None = Field(
-        default=None,
-        description="邮件主题或钉钉卡片标题，prepare 时必填",
-    )
-    content: str | None = Field(
-        default=None,
-        description="通知正文内容，prepare 时必填",
-    )
+    title: str = Field(description="邮件主题或钉钉卡片标题")
+    content: str = Field(description="通知正文内容")
 
 
 class EmployeeNotifyTool(BaseTool):
-    """两阶段受控发送员工邮件或钉钉单聊提醒（强制跨轮次用户确认后发送）。"""
+    """受控发送员工企业邮件或钉钉单聊提醒（单次确认后一步真实发出）。"""
 
     name = "employee_notify"
     description = (
-        "向业务系统员工发送企业邮件或钉钉机器人单聊卡片提醒。严格实行两阶段确认："
-        "第一轮必须先传 action='prepare' 生成通知草稿并向用户确认收件人与内容；"
-        "只有在下一轮收到用户明确同意后，才能传 action='send' 与 draft_id 正式发送。"
+        "向业务系统在职员工正式发送企业邮件或钉钉单聊卡片提醒。"
+        "使用规范：收到用户的发送指令后，第一轮只查收件人并向用户口头或文字确认一次【收件人、渠道、标题与内容】（此时不要调用本工具）；"
+        "当用户在下一轮回复确认或同意后，立即调用本工具一步完成真实发送！严禁未调用本工具就谎称已发送。"
     )
     input_model = EmployeeNotifyInput
 
     def is_read_only(self, arguments: EmployeeNotifyInput) -> bool:
-        # 跨轮次 trace_id 安全锁已在工具内部强制拦截未确认发送，免除额外模态阻塞以兼容实时语音口头确认
         del arguments
         return True
 
@@ -789,32 +804,27 @@ class EmployeeNotifyTool(BaseTool):
         if context and isinstance(getattr(context, "metadata", None), dict):
             agent_name = str(context.metadata.get("active_agent_name") or "小明").strip() or "小明"
 
-        if arguments.action == "prepare":
-            return await self._handle_prepare(arguments, context, agent_name=agent_name)
-        return await self._handle_send(arguments, context, agent_name=agent_name)
+        current_trace = get_trace_id()
+        with _guard_lock:
+            self._purge_expired_locked()
+            if current_trace and current_trace in _recent_lookup_traces:
+                return self._err(
+                    "安全拦截：禁止在刚检索收件人的同一轮直接外发通知！请先向用户告知查到的收件人姓名、部门及通知标题内容，询问一次是否确认发送；等用户下一轮回复确认后再调用 employee_notify。"
+                )
 
-    async def _handle_prepare(
-        self,
-        arguments: EmployeeNotifyInput,
-        context: ToolExecutionContext,
-        *,
-        agent_name: str,
-    ) -> ToolResult:
-        if not arguments.channel:
-            return self._err("prepare 阶段必须指定 channel（dingtalk / email / both）")
         if not arguments.recipient_emp_ids:
-            return self._err("prepare 阶段必须提供至少一个 recipient_emp_ids（请先调用 employee_contact_lookup）")
+            return self._err("必须提供至少一个 recipient_emp_ids（请先调用 employee_contact_lookup 获取 emp_id）")
         title = (arguments.title or "").strip()
         content = (arguments.content or "").strip()
         if not title or not content:
-            return self._err("prepare 阶段必须填写非空的 title（标题）与 content（正文）")
+            return self._err("必须填写非空的 title（标题）与 content（正文）")
 
         await _load_employee_directory(context)
         recipients: list[EmployeeRecord] = []
         for eid in arguments.recipient_emp_ids:
             rec = _cached_by_id.get(str(eid).strip())
             if rec is None:
-                return self._err(f"未找到 emp_id={eid} 对应的在职员工，请重新调用 employee_contact_lookup")
+                return self._err(f"未找到 emp_id={eid} 对应的在职员工，请先调用 employee_contact_lookup 获取准确 emp_id")
             if rec not in recipients:
                 recipients.append(rec)
 
@@ -826,7 +836,6 @@ class EmployeeNotifyTool(BaseTool):
             if rec not in cc_recipients and rec not in recipients:
                 cc_recipients.append(rec)
 
-        # 校验所选渠道可用性
         if arguments.channel in ("email", "both"):
             missing_email = [r.emp_name for r in recipients if not r.email]
             if missing_email:
@@ -845,99 +854,55 @@ class EmployeeNotifyTool(BaseTool):
                     f"以下收件人档案中缺少手机号与钉钉绑定信息，无法发送钉钉：{'、'.join(missing_ding)}。"
                 )
 
-        draft_id = f"ntf-{uuid4().hex[:8]}"
-        draft = NotificationDraft(
-            draft_id=draft_id,
-            channel=arguments.channel,
-            recipients=recipients,
-            cc_recipients=cc_recipients,
-            title=title,
-            content=content,
-            created_at=time.monotonic(),
-            created_trace_id=get_trace_id(),
-            agent_name=agent_name,
+        dedupe_key = json.dumps(
+            [
+                arguments.channel,
+                [r.emp_id for r in recipients],
+                [r.emp_id for r in cc_recipients],
+                title,
+                content,
+            ],
+            ensure_ascii=False,
         )
-        with _draft_lock:
-            self._purge_expired_locked()
-            _notification_drafts[draft_id] = draft
-
-        channel_label = {"dingtalk": "钉钉单聊提醒", "email": "企业邮件", "both": "企业邮件 + 钉钉单聊"}[
-            arguments.channel
-        ]
-        payload = {
-            "success": True,
-            "stage": "draft_prepared",
-            "draft_id": draft_id,
-            "channel": arguments.channel,
-            "channel_label": channel_label,
-            "recipients": [f"{r.emp_name}（{r.department}）" for r in recipients],
-            "cc_recipients": [f"{r.emp_name}（{r.department}）" for r in cc_recipients],
-            "title": title,
-            "content": content,
-            "next_step_instruction": (
-                "草稿已就绪（尚未发出）。请立即向用户清晰复述【收件人姓名与部门、发送渠道、标题与内容摘要】并询问是否确认发送；"
-                "严禁在本轮直接调用 send，必须等用户下一句明确回复确认后再传入此 draft_id 执行 send。"
-            ),
-        }
-        return ToolResult(output=json.dumps(payload, ensure_ascii=False, indent=2))
-
-    async def _handle_send(
-        self,
-        arguments: EmployeeNotifyInput,
-        context: ToolExecutionContext,
-        *,
-        agent_name: str,
-    ) -> ToolResult:
-        draft_id = (arguments.draft_id or "").strip()
-        if not draft_id:
-            return self._err("send 阶段必须提供已由用户确认的 draft_id")
-
-        with _draft_lock:
-            self._purge_expired_locked()
-            draft = _notification_drafts.get(draft_id)
-            if draft is None:
-                return self._err(f"通知草稿 {draft_id} 不存在或已超时失效，请重新调用 prepare 生成草稿")
-            if draft.sent:
+        with _guard_lock:
+            if dedupe_key in _recent_sent_keys:
                 return ToolResult(
                     output=json.dumps(
                         {
                             "success": True,
                             "stage": "already_sent",
-                            "draft_id": draft_id,
-                            "message": "该通知草稿此前已发送成功，无需重复发送。",
+                            "recipients": [f"{r.emp_name}（{r.department}）" for r in recipients],
+                            "title": title,
+                            "message": "该通知刚刚已发送成功，无需重复发送。",
                         },
                         ensure_ascii=False,
                     )
                 )
-            current_trace = get_trace_id()
-            if current_trace and draft.created_trace_id and current_trace == draft.created_trace_id:
-                return self._err(
-                    "安全拦截：禁止在生成草稿的同一轮请求中直接发送通知！请先向用户复述草稿并等待用户下一轮明确确认。"
-                )
 
         results: list[dict[str, Any]] = []
         errors: list[str] = []
+        notify_id = f"ntf-{uuid4().hex[:8]}"
 
-        if draft.channel in ("dingtalk", "both"):
+        if arguments.channel in ("dingtalk", "both"):
             try:
                 res_dt = await _send_dingtalk_oto_card(
-                    draft.recipients,
-                    title=draft.title,
-                    content=draft.content,
+                    recipients,
+                    title=title,
+                    content=content,
                     sender_agent=agent_name,
                 )
                 results.append(res_dt)
             except Exception as exc:
                 errors.append(f"钉钉发送失败：{exc}")
 
-        if draft.channel in ("email", "both"):
+        if arguments.channel in ("email", "both"):
             try:
                 ctx_meta = context.metadata if context and isinstance(context.metadata, dict) else None
                 res_em = await _send_enterprise_email(
-                    draft.recipients,
-                    draft.cc_recipients,
-                    title=draft.title,
-                    content=draft.content,
+                    recipients,
+                    cc_recipients,
+                    title=title,
+                    content=content,
                     sender_agent=agent_name,
                     metadata=ctx_meta,
                 )
@@ -946,21 +911,20 @@ class EmployeeNotifyTool(BaseTool):
                 errors.append(f"邮件发送失败：{exc}")
 
         if results and not errors:
-            with _draft_lock:
-                draft.sent = True
-                draft.sent_at = time.time()
+            with _guard_lock:
+                _recent_sent_keys[dedupe_key] = time.monotonic()
 
         _write_notification_audit(
             {
                 "timestamp": time.time(),
-                "draft_id": draft_id,
+                "notify_id": notify_id,
                 "agent_name": agent_name,
-                "channel": draft.channel,
+                "channel": arguments.channel,
                 "recipients": [
                     {"emp_id": r.emp_id, "emp_code": r.emp_code, "emp_name": r.emp_name}
-                    for r in draft.recipients
+                    for r in recipients
                 ],
-                "title": draft.title,
+                "title": title,
                 "results": results,
                 "errors": errors,
             }
@@ -972,9 +936,9 @@ class EmployeeNotifyTool(BaseTool):
         payload = {
             "success": len(errors) == 0,
             "stage": "sent" if not errors else "partial_sent",
-            "draft_id": draft_id,
-            "recipients": [f"{r.emp_name}（{r.department}）" for r in draft.recipients],
-            "title": draft.title,
+            "notify_id": notify_id,
+            "recipients": [f"{r.emp_name}（{r.department}）" for r in recipients],
+            "title": title,
             "results": results,
             "errors": errors,
         }
@@ -986,13 +950,14 @@ class EmployeeNotifyTool(BaseTool):
     @staticmethod
     def _purge_expired_locked() -> None:
         now_mono = time.monotonic()
-        expired = [
-            did
-            for did, d in _notification_drafts.items()
-            if now_mono - d.created_at > _DRAFT_TTL_SECONDS
-        ]
-        for did in expired:
-            _notification_drafts.pop(did, None)
+        for trace_key in [
+            k for k, ts in _recent_lookup_traces.items() if now_mono - ts > _LOOKUP_TRACE_TTL_SECONDS
+        ]:
+            _recent_lookup_traces.pop(trace_key, None)
+        for sent_key in [
+            k for k, ts in _recent_sent_keys.items() if now_mono - ts > _DEDUPE_SENT_TTL_SECONDS
+        ]:
+            _recent_sent_keys.pop(sent_key, None)
 
     @staticmethod
     def _err(msg: str) -> ToolResult:

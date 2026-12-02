@@ -313,11 +313,14 @@ async def voice_ws(websocket: WebSocket):
         from voice_service.sherpa_stt import SherpaSenseVoiceSTTService
 
         stt = SherpaSenseVoiceSTTService(recognizer=_engines["asr"], language=requested_lang)
+    context = LLMContext()
     agent = OpenHarnessAgentService(
         gateway_base_url=cfg.gateway_base_url,
         token=token,
         session_id=session_id,
+        agent_name=requested_agent,
         language=requested_lang,
+        llm_context=context,
     )
     if cfg.tts_engine == "qwen3":
         from voice_service.qwen3_tts import Qwen3HttpTTSService
@@ -333,7 +336,6 @@ async def voice_ws(websocket: WebSocket):
 
         tts = SherpaKokoroTTSService(engine=tts_engine, speaker_id=cfg.tts_speaker_id, speed=cfg.tts_speed)
 
-    context = LLMContext()
     turn_strategies = None
     if cfg.turn_mode == "timeout":
         # 中文口语句中停顿多，语义模型容易把半句话判成说完；改用“识别结果后静音超时”判定

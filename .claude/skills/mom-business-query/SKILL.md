@@ -52,8 +52,9 @@ description: 查询华数锦明制造执行系统（MES/MOM）十大完整业务
 | 五·BOM | BOM 变更单主表 | GET | `/mes-api/AlterationBillHead/GetListPaged` | `page`, `limit`, `ProjectCode` |
 | 六·制造 | 制造工单与机加需求 | GET | `/mes-api/WorkOrders/GetListPaged` | `page`, `limit`（机加需求单用 `/mes-api/DemandBasicInfos/GetListPaged`） |
 | 七·质检 | 质量检验记录与待入库 | GET | `/mes-api/QualityInspectionRecord/GetListPaged` | `page`, `limit`, `ProjectCode`, `MaterialCode`, `Provider`, `IsQualified`, `IsMySelf=false` |
-| 八·人力报工 | 各项目投入人数与工时排行统计 | POST | `/mes-api/PersonnelDistribution/GetProjectPersonneDistributionStatisticsList` | `json={"BeginTimeStart":"YYYY-MM-DD","BeginTimeEnd":"YYYY-MM-DD"}`（报工明细用 `/mes-api/TaskReporting/GetPagedList`） |
+| 八·人力报工 | 各项目投入人数与工时排行统计 | POST | `/mes-api/PersonnelDistribution/GetProjectPersonneDistributionStatisticsList` | `json={"BeginTimeStart":"YYYY-MM-DD","BeginTimeEnd":"YYYY-MM-DD"}` |
+| 八·人力报工 | 员工任务报工明细查询 | GET | `/mes-api/TaskReporting/GetPagedList` | `page`, `limit`, `TeamEmpName`（填报人姓名，严禁传 `EmpName`！）, `ReportBeginTime`, `ReportEndTime`, `ProjectCode`（若人名来自语音请先用 `employee_contact_lookup` 校正姓名） |
 | 九·人事考勤 | 员工考勤与迟到早退统计 | GET | `/mes-api/EmpAttendanceRecords/GetListPaged` | `page`, `limit=50`, `EmpName`, `TimeResult`（迟到传 `Late`、早退传 `Early`）, `WorkDateTimeStart`, `WorkDateTimeEnd`, `OnlyOneself=false` |
 | 九·人事考勤 | 请假与加班记录 | GET | `/mes-api/EmpLeaveRecord/GetListPaged` | `page`, `limit`, `EmpName`, `StartTimeStart`, `StartTimeEnd`, `OnlyOneself=false`（加班用 `AfterOvertimeRecords/GetListPaged`） |
 | 十·审批组织 | 审批表单与流转查询 | GET | `/mes-api/WorkFlowForm/GetListPaged` | `page`, `limit`, `FormCode`, `Title`, `SendEmpName`, `BusinessType`, `Status` |
-| 十·审批组织 | 部门组织与员工档案 | GET | `/mes-api/Employee/GetListPaged` | `page`, `limit`, `EmpName`, `EmpCode`, `Keyword`, `DepartmentID`（部门树用 `/mes-api/OU/GetTreeList`） |
+| 十·审批组织 | 部门组织与员工档案 | GET | `/mes-api/Employee/GetListPaged` | 按人名查员工请**优先调用内置工具 `employee_contact_lookup`**（支持同音字与前后鼻音自动纠错）；若直接调本接口按姓名或工号搜索必须传 `Keyword`（`EmpName` 在该接口不生效），另有 `DepartmentID`, `Status=1` |

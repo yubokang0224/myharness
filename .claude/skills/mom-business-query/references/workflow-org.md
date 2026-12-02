@@ -21,7 +21,7 @@
 | --- | --- | --- |
 | `/mes-api/OU/GetTreeList` | GET | 企业公司与部门组织架构树查询。 |
 | `/mes-api/OU/GetListPaged` | GET | 组织部门列表分页查询（`page`, `limit`）。 |
-| `/mes-api/Employee/GetListPaged` | GET | 员工通讯录与基础档案分页查询。常用 `params`：`page`, `limit`, `EmpCode`（工号）, `EmpName`（姓名）, `Keyword`（关键字）, `DepartmentID`（部门编号）, `PositionID`（职位编号）, `Status`（在职状态：`1`=在职，`4`=离职）, `FunctionCode`。 |
+| `/mes-api/Employee/GetListPaged` | GET | 员工通讯录与基础档案分页查询。**重要**：按人名查找员工时优先使用内置工具 `employee_contact_lookup`（内置同音字与前后鼻音纠错）；若直接调本接口按姓名或工号检索，必须传 **`Keyword`**（`EmpName` 在该接口不生效），另有 `page`, `limit`, `DepartmentID`（部门编号）, `PositionID`, `Status`（`1`=在职）。 |
 | `/mes-api/EmployeeOU/GetListPaged` | GET | 员工与部门归属关联分页查询（`KeyID`, `DepartmentID`, `CompanyID`）。 |
 | `/mes-api/Position/GetListPaged` | GET | 岗位/职位字典分页查询。 |
 | `/mes-api/WorkshopInfo/GetListPaged` | GET | 工厂车间档案配置分页查询。 |

@@ -40,7 +40,7 @@
 
 | 接口路径 | 方法 | 用途与常用筛选参数 |
 | --- | --- | --- |
-| `/mes-api/TaskReporting/GetPagedList` | GET | 任务报工业务视图分页查询（`limit <= 100`）。 |
+| `/mes-api/TaskReporting/GetPagedList` | GET | **【查某员工或某项目任务报工明细首选】** 常用 `params`：`page`, `limit`（`<= 100`）, **`TeamEmpName`**（填报员工准确姓名；**注意：该接口不识别 `EmpName` 或 `userId` 参数，必须传 `TeamEmpName`！**）, `DutyName`（负责人姓名）, **`ReportBeginTime`**（填报开始日期 `YYYY-MM-DD`）, **`ReportEndTime`**（填报结束日期 `YYYY-MM-DD`）, `ProjectCode`（项目编码）。查询员工报工前若姓名可能含同音字，请先调用 `employee_contact_lookup` 取得准确姓名再传入 `TeamEmpName`。 |
 | `/mes-api/TaskReporting/GetListPaged` | GET | 原始报工记录分页查询。 |
 | `/mes-api/ReportingStatistics/GetListPaged` | GET | 每日报工汇总统计分页查询。 |
 | `/mes-api/ReportingStatisticsDepStaff/GetListPaged` | GET | 部门人员每日报工统计分页查询。 |

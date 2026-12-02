@@ -290,12 +290,16 @@ class OpenHarnessAgentService(LLMService):
         gateway_base_url: str,
         token: str,
         session_id: str,
+        agent_name: str = "小明",
         language: str = "zh",
+        llm_context: Any = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
         self._base = gateway_base_url.rstrip("/")
         self._session_id = session_id
+        self._agent_name = (agent_name or "小明").strip() or "小明"
+        self._llm_context = llm_context
         self._language = normalize_voice_lang(language)
         self.last_asr_lang: str = ""
         self._headers = {"Authorization": f"Bearer {token}"} if token else {}
@@ -468,6 +472,38 @@ class OpenHarnessAgentService(LLMService):
                 request_id=str(message.get("request_id") or ""),
                 source="button",
             )
+            return
+        if msg_type == "reset_session":
+            await self.cancel_pending_permission_turn()
+            self._interrupted_user_text.clear()
+            self._interrupted_exchange = None
+            if self._llm_context is not None and hasattr(self._llm_context, "set_messages"):
+                self._llm_context.set_messages([])
+            body: dict[str, Any] = {
+                "title": "语音对话",
+                "persist_mode": "session",
+                "agent_name": self._agent_name,
+            }
+            try:
+                resp = await self._client.post(
+                    f"{self._base}/sessions",
+                    json=body,
+                    headers=self._headers,
+                )
+                resp.raise_for_status()
+                new_sid = str(resp.json()["id"])
+                self._session_id = new_sid
+                logger.info(f"语音会话已热重置为全新会话：{new_sid}")
+                await self._send_ui(
+                    {
+                        "type": "session_reset",
+                        "session_id": new_sid,
+                        "agent_name": self._agent_name,
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("热重置语音会话失败")
+                await self._send_ui({"type": "error", "message": f"重置新会话失败：{exc}"})
             return
         if msg_type == "set_language":
             self._language = normalize_voice_lang(str(message.get("language") or "zh"))

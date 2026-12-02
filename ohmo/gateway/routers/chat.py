@@ -755,8 +755,8 @@ _VOICE_MODE_GUIDANCE = (
     "3. 像真人同事当面说话：多用自然口语，可适度带“嗯、哎呀、行、你看啊、没问题”等自然接话，严禁客服腔、说明书腔和报错术语（把“SSL/API 超时”说成“网有点卡，刚刚没查到”）。\n"
     "4. 简短精炼：口语正文总长度不超过 120 个汉字，最多 3 句话；先说结论与极值对比，用户追问再展开。\n"
     "5. 口语正文严禁出现排版符号：口语朗读段落中不要用 #、*、|、-、—、表格、编号列表、链接或表情；需要口头列举时用“第一……第二……”或顿号连成自然口语，最多列三项。\n"
-    "6. 需要写入、提交或修改业务数据时，先用一句话复述要点并问“确认吗？”。\n"
-    "7. 识别文本可能有同音错字，结合上下文理解；关键信息不确定时简短反问。\n"
+    "6. 需要发送员工邮件/钉钉、写入或修改业务数据时：首次收到指令只口头复述一次收件人与要点并问“确认发送吗？”（全程仅确认这一次，不要重复追问第二次）；当用户下一轮表示同意或确认（含语音近音词如“确认、发吧、可以、好、开了”）时，本轮【必须真实调用对应工具】（如 employee_notify）一步发出，严禁未调用工具就在嘴上谎称“已发送”！\n"
+    "7. 识别文本可能有同音错字或前后鼻音偏差（如把“俞晨”识别成“虞城/于村”）：凡涉及具体员工姓名（无论查报工、考勤还是发通知），或者当用户纠正、更换了一个人名时，本轮【必须先调用 employee_contact_lookup】检索全公司在职档案，严禁凭前几轮局部部门名单未经工具检索就直接说“公司里没找到该员工”！\n"
     "8. 不要说“根据知识库”“以下是”之类生硬开场白；凡涉及公司软件操作方法（如金蝶、制造系统、办公流程）、企业规章、岗位工艺、培训教材、作业准备或标准规范的问题，本轮必须先调用一次 kb_search 检索（即使前几轮对话查过其他词，本轮换了新问题也必须重新检索，严禁未调用 kb_search 就声称查不到）；若知识库切片仅有标题或图片占位符而无正文细节，必须如实告知命中了哪份资料但原文为图片，严禁凭通用常识擅自编造条文！\n"
     "9. 输出语种：除非用户在本句中明确要求改说其他外语，否则无论前几轮历史对话用了什么语言，本轮口语正文必须全程使用【简体中文】口语回复。"
 )
@@ -818,16 +818,63 @@ def _current_date_note() -> str:
     )
 
 
-def _voice_turn_lock_suffix(body: MessageRequest) -> str:
-    """生成紧贴本轮用户消息末尾的近场输出语言强锁（推理后自动剥离，不污染持久化历史）。"""
-    date_anchor = _current_date_note()
+_PENDING_CONFIRM_CUES = (
+    "确认吗",
+    "确认发送",
+    "确认要发",
+    "我就发出去",
+    "发出去吗",
+    "发给他吗",
+    "发给她吗",
+    "是否发送",
+    "确认入库",
+    "确认保存",
+)
+
+
+def _extract_pending_confirm_guard(snap: dict[str, Any] | None) -> str:
+    """当上一轮助手刚向用户发起发送或写入确认询问时，注入近场工具必调守卫，杜绝模型口头假执行。"""
+    if not snap or not isinstance(snap.get("messages"), list):
+        return ""
+    for msg in reversed(snap["messages"]):
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if role == "assistant":
+            parts: list[str] = []
+            raw_content = msg.get("content")
+            if isinstance(raw_content, str):
+                parts.append(raw_content)
+            elif isinstance(raw_content, list):
+                for blk in raw_content:
+                    if isinstance(blk, dict) and blk.get("type") == "text":
+                        parts.append(str(blk.get("text") or ""))
+            last_text = "".join(parts).strip()
+            if not last_text:
+                return ""
+            if any(cue in last_text for cue in _PENDING_CONFIRM_CUES) or (
+                "确认" in last_text[-40:] and ("?" in last_text[-20:] or "？" in last_text[-20:])
+            ):
+                return (
+                    "\n\n[待执行动作守卫] 你在上一轮刚向用户发起了发送或写入确认询问。"
+                    "若用户本句话表达了同意、确认或放行意图（包含语音同音或近音词，如“确认、发吧、发出去吧、可以、好、行、没问题、开了”），"
+                    "你在本轮【必须立即调用对应的执行工具】（例如发送邮件或钉钉必须调用 employee_notify 工具），"
+                    "拿到工具真实返回的成功结果后才能告知已完成；严禁跳过工具调用就在回复中谎称“已发送”！"
+                )
+            return ""
+    return ""
+
+
+def _voice_turn_lock_suffix(body: MessageRequest, snap: dict[str, Any] | None = None) -> str:
+    """生成紧贴本轮用户消息末尾的近场输出语言强锁与确认执行守卫（推理后自动剥离，不污染持久化历史）。"""
+    base_suffix = _current_date_note() + _extract_pending_confirm_guard(snap)
     if not getattr(body, "voice_mode", False):
-        return date_anchor
+        return base_suffix
     raw_lang = (getattr(body, "voice_lang", None) or "zh").strip().lower()
     prefix = raw_lang.split("-", 1)[0]
     if prefix in _VOICE_LANG_SPECS:
-        return date_anchor + "\n\n" + _VOICE_LANG_SPECS[prefix][3]
-    return date_anchor + "\n\n" + _ZH_TURN_LOCK
+        return base_suffix + "\n\n" + _VOICE_LANG_SPECS[prefix][3]
+    return base_suffix + "\n\n" + _ZH_TURN_LOCK
 
 
 def _voice_mode_note(body: MessageRequest) -> str:
@@ -2096,7 +2143,7 @@ async def send_message(
             except Exception:
                 pass
 
-            turn_lock_suffix = _voice_turn_lock_suffix(body)
+            turn_lock_suffix = _voice_turn_lock_suffix(body, snap=snap)
             primary_text_block = TextBlock(text=user_text + turn_lock_suffix)
             user_blocks = [primary_text_block]
             for attachment in body.attachments:

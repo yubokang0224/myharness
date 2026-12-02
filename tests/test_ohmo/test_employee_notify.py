@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""员工通讯录同音解析与双通道两阶段受控通知工具单元测试。"""
+"""员工通讯录同音解析与单次确认一步受控通知工具单元测试。"""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from openharness.tools.employee_notify_tool import (
 
 
 def _seed_sample_directory() -> None:
-    """注入测试用制造执行系统在职员工样本（覆盖同音字、同名不同部门、无邮箱员工）。"""
+    """注入测试用制造执行系统在职员工样本（覆盖同音字、同名不同部门、无邮箱员工与数字员工过滤）。"""
     raw_rows: list[dict[str, Any]] = [
         {
             "id": "emp-001",
@@ -56,6 +56,15 @@ def _seed_sample_directory() -> None:
             "status": 1,
         },
         {
+            "id": "emp-ai",
+            "empCode": "AI0001",
+            "empName": "小明",
+            "functionCode": "DigitalEmployee",
+            "email": "xiaoming.ai@hj-robot.com",
+            "mobilePhone": "19900002026",
+            "status": 1,
+        },
+        {
             "id": "emp-999",
             "empCode": "HS9999",
             "empName": "已离职员工",
@@ -69,7 +78,8 @@ def _seed_sample_directory() -> None:
     notify_mod._cached_employees = records
     notify_mod._cached_by_id = {r.emp_id: r for r in records}
     notify_mod._directory_expires_at = time.monotonic() + 600.0
-    notify_mod._notification_drafts.clear()
+    notify_mod._recent_lookup_traces.clear()
+    notify_mod._recent_sent_keys.clear()
 
 
 def test_tools_registered_in_default_registry() -> None:
@@ -82,7 +92,7 @@ def test_tools_registered_in_default_registry() -> None:
 
 @pytest.mark.asyncio
 async def test_homophone_lookup_and_privacy_masking(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """验证语音识别同音错字自动纠错、离职人员过滤与隐私字段脱敏。"""
+    """验证语音识别同音错字自动纠错、数字员工与离职人员过滤以及隐私字段脱敏。"""
     _seed_sample_directory()
     monkeypatch.setattr(
         notify_mod,
@@ -92,7 +102,6 @@ async def test_homophone_lookup_and_privacy_masking(monkeypatch: pytest.MonkeyPa
     tool = EmployeeContactLookupTool()
     ctx = ToolExecutionContext(cwd=tmp_path)
 
-    # 模拟语音识别将“夏夫胜”识别成同音词“夏夫生”
     res = await tool.execute(EmployeeContactLookupInput(query="夏夫生"), ctx)
     assert not res.is_error
     payload = json.loads(res.output)
@@ -104,12 +113,13 @@ async def test_homophone_lookup_and_privacy_masking(monkeypatch: pytest.MonkeyPa
     assert card["email_ready"] is True
     assert card["dingtalk_ready"] is True
     assert card["masked_email"] == "x***g@hsjm.com"
-    # 确保未向大模型暴露明文手机号与底层钉钉号
     assert "13800001001" not in res.output
 
-    # 离职人员不应被检索出来
+    # 离职人员与数字员工虚拟档案均不应作为收件人被检索出
     res_left = await tool.execute(EmployeeContactLookupInput(query="已离职员工"), ctx)
     assert json.loads(res_left.output)["status"] == "not_found"
+    res_ai = await tool.execute(EmployeeContactLookupInput(query="小明"), ctx)
+    assert json.loads(res_ai.output)["status"] == "not_found"
 
 
 @pytest.mark.asyncio
@@ -136,10 +146,10 @@ async def test_ambiguous_name_and_department_disambiguation(
 
 
 @pytest.mark.asyncio
-async def test_prepare_rejects_missing_email_and_enforces_cross_turn_trace_lock(
+async def test_single_confirm_direct_send_and_same_turn_lookup_guard(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """验证缺邮箱拦截、同轮次自建自发物理拦截以及跨轮次确认后双通道发送与审计落盘。"""
+    """验证刚检索收件人的同轮抢跑拦截、用户单次确认后一步直接发送、缺邮箱拦截及重复点击幂等保护。"""
     _seed_sample_directory()
     monkeypatch.setattr(
         notify_mod,
@@ -169,13 +179,34 @@ async def test_prepare_rejects_missing_email_and_enforces_cross_turn_trace_lock(
     monkeypatch.setattr(notify_mod, "_send_dingtalk_oto_card", _fake_dingtalk)
     monkeypatch.setattr(notify_mod, "_send_enterprise_email", _fake_email)
 
-    tool = EmployeeNotifyTool()
+    lookup_tool = EmployeeContactLookupTool()
+    notify_tool = EmployeeNotifyTool()
     ctx = ToolExecutionContext(cwd=tmp_path, metadata={"active_agent_name": "小明"})
 
-    # 1. 给未登记邮箱的 emp-003 准备邮件草稿，应当拦截并提示可改用钉钉
-    res_no_mail = await tool.execute(
+    # 1. 第一轮（trace-turn-001）查收件人，若大模型未等用户确认就在同轮直接调 employee_notify，必须拦截
+    current_trace = {"id": "trace-turn-001"}
+    monkeypatch.setattr(notify_mod, "get_trace_id", lambda: current_trace["id"])
+    await lookup_tool.execute(EmployeeContactLookupInput(query="夏夫胜"), ctx)
+
+    res_same_turn = await notify_tool.execute(
         EmployeeNotifyInput(
-            action="prepare",
+            channel="email",
+            recipient_emp_ids=["emp-001"],
+            title="采购订单交期提醒",
+            content="请跟进明日到货物料清单。",
+        ),
+        ctx,
+    )
+    assert res_same_turn.is_error
+    assert "禁止在刚检索收件人的同一轮直接外发通知" in res_same_turn.output
+    assert len(sent_records) == 0
+
+    # 2. 用户确认后的下一轮（trace-turn-002）：无需草稿编号，一步直接发送成功
+    current_trace["id"] = "trace-turn-002"
+
+    # 先验证给未登记邮箱员工发邮件会友好报错
+    res_no_mail = await notify_tool.execute(
+        EmployeeNotifyInput(
             channel="email",
             recipient_emp_ids=["emp-003"],
             title="工单催办",
@@ -186,39 +217,15 @@ async def test_prepare_rejects_missing_email_and_enforces_cross_turn_trace_lock(
     assert res_no_mail.is_error
     assert "未登记有效邮箱" in res_no_mail.output
 
-    # 2. 在第一轮（trace-turn-001）为 emp-001 生成双通道草稿
-    current_trace = {"id": "trace-turn-001"}
-    monkeypatch.setattr(notify_mod, "get_trace_id", lambda: current_trace["id"])
-
-    res_prep = await tool.execute(
+    # 给 emp-001 一步直发双通道成功
+    res_send = await notify_tool.execute(
         EmployeeNotifyInput(
-            action="prepare",
             channel="both",
             recipient_emp_ids=["emp-001"],
             cc_emp_ids=["emp-002"],
             title="采购订单交期提醒",
             content="请跟进明日到货物料清单。",
         ),
-        ctx,
-    )
-    assert not res_prep.is_error
-    prep_data = json.loads(res_prep.output)
-    assert prep_data["stage"] == "draft_prepared"
-    draft_id = prep_data["draft_id"]
-
-    # 3. 同一轮（trace-turn-001）若大模型试图跳过用户确认直接调用 send，必须被硬性拦截
-    res_same_turn = await tool.execute(
-        EmployeeNotifyInput(action="send", draft_id=draft_id),
-        ctx,
-    )
-    assert res_same_turn.is_error
-    assert "禁止在生成草稿的同一轮请求中直接发送" in res_same_turn.output
-    assert len(sent_records) == 0
-
-    # 4. 切换到用户确认后的下一轮请求（trace-turn-002），允许正式发送并记录审计日志
-    current_trace["id"] = "trace-turn-002"
-    res_send = await tool.execute(
-        EmployeeNotifyInput(action="send", draft_id=draft_id),
         ctx,
     )
     assert not res_send.is_error
@@ -230,12 +237,17 @@ async def test_prepare_rejects_missing_email_and_enforces_cross_turn_trace_lock(
     audit_file = tmp_path / "notifications" / "audit.jsonl"
     assert audit_file.is_file()
     audit_entry = json.loads(audit_file.read_text(encoding="utf-8").strip())
-    assert audit_entry["draft_id"] == draft_id
     assert audit_entry["agent_name"] == "小明"
 
-    # 5. 重复调用同一草稿保持幂等，不重复发送
-    res_dup = await tool.execute(
-        EmployeeNotifyInput(action="send", draft_id=draft_id),
+    # 3. 短时间内相同内容重复触发保持幂等，不重复发送
+    res_dup = await notify_tool.execute(
+        EmployeeNotifyInput(
+            channel="both",
+            recipient_emp_ids=["emp-001"],
+            cc_emp_ids=["emp-002"],
+            title="采购订单交期提醒",
+            content="请跟进明日到货物料清单。",
+        ),
         ctx,
     )
     assert not res_dup.is_error

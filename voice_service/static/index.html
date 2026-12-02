@@ -1104,13 +1104,10 @@ function renderLangChips() {
     wrap.appendChild(b);
   });
 }
-const savedSession = localStorage.getItem("voice_session") || "";
-const savedSessionAgent = localStorage.getItem("voice_session_agent") || "";
-if (savedSession === "mock-session" || savedSessionAgent !== ($("agent").value.trim() || "小明")) {
-  localStorage.removeItem("voice_session");
-} else {
-  $("session").value = savedSession;
-}
+// 每次打开或刷新页面默认开启全新干净会话，清除历史残留缓存避免幽灵上下文污染
+localStorage.removeItem("voice_session");
+localStorage.removeItem("voice_session_agent");
+$("session").value = "";
 $("token").value = sessionStorage.getItem("voice_token") || new URLSearchParams(location.search).get("token") || "";
 
 let ws = null, micStream = null, captureCtx = null, playCtx = null;
@@ -1620,8 +1617,6 @@ function onJson(msg) {
     case "ready":
       initPlayCtx(msg.sample_rate);
       $("session").value = msg.session_id;
-      localStorage.setItem("voice_session", msg.session_id);
-      localStorage.setItem("voice_session_agent", msg.agent_name || $("agent").value.trim() || "小明");
       ui.sessionLabel.textContent = `数字员工 · ${msg.agent_name || "小明"} // ${msg.session_id}`;
       addEvent("语音链路已接通，直接说话或点选业务模块提问");
       ui.subUser.textContent = "声纹监听已激活 · 随时开口对话或自然打断";
@@ -1634,6 +1629,15 @@ function onJson(msg) {
         pendingQuickPrompt = "";
         ws.send(JSON.stringify({ type: "text_input", text: q }));
       }
+      break;
+
+    case "session_reset":
+      $("session").value = msg.session_id;
+      ui.sessionLabel.textContent = `数字员工 · ${msg.agent_name || "小明"} // ${msg.session_id}`;
+      addEvent(`已切换全新会话（${msg.session_id}），旧上下文已清空`);
+      ui.subUser.textContent = "新会话已就绪 · 随时开口对话";
+      setSubBot("已开启全新对话，之前的历史记录不会再影响当前提问。", true);
+      setState("listening");
       break;
 
     case "vad":
@@ -1879,13 +1883,22 @@ document.querySelectorAll(".prompt-chip").forEach((chip) => {
 ui.newSession.onclick = () => {
   $("session").value = "";
   localStorage.removeItem("voice_session");
-  ui.sessionLabel.textContent = "会话 // 新建待命";
+  localStorage.removeItem("voice_session_agent");
+  flushPlayback();
+  setActivePod("");
+  botBubble = null;
   while (logChartDisposers.length) { const fn = logChartDisposers.pop(); if (fn) fn(); }
   clearNarChart();
   closeChartModal();
   ui.log.innerHTML = "";
-  setSubBot("会话上下文已重置，下次提问将开启全新对话", true);
-  if (ws && ws.readyState === WebSocket.OPEN) { stop(); start(); }
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ui.sessionLabel.textContent = "会话 // 正在创建新会话…";
+    ws.send(JSON.stringify({ type: "reset_session" }));
+  } else {
+    if (ws) stop();
+    ui.sessionLabel.textContent = "会话 // 新建待命";
+    setSubBot("会话上下文已重置，下次提问将开启全新对话", true);
+  }
 };
 $("password").addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); start(); }
