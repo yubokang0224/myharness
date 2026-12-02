@@ -1,6 +1,6 @@
 ---
 name: mom-business-query
-description: 查询华数锦明制造执行系统（MES/MOM）十大完整业务模块数据，全面覆盖：（1）项目管理、计划看板、任务里程碑、长交期大件与装配问题；（2）标准物料档案、需求计划、历史价格台账与价格异常监控；（3）采购订单、请购外协、收货到货率与财务发票中心；（4）仓储库存、车间领料与出入库记录；（5）物料清单（BOM）、拆箱齐套与设计变更；（6）制造车间工单、机加工序需求、图纸程序与工艺扭矩节拍；（7）质量检验记录、质检单、质检待入库与合格率；（8）项目人力、产能、任务报工与人员项目台账；（9）人事考勤打卡、排班、请假加班与外包管理；（10）审批流程中心与组织部门、员工、岗位、车间日历基础档案。本技能严格只读，严禁用于任何新增、修改、删除、审批、同步、导入或推送操作。
+description: 查询华数锦明制造执行系统（MES/MOM）十大完整业务模块数据，全面覆盖：（1）项目管理、计划看板、任务里程碑、长交期大件与装配问题；（2）标准物料档案、需求计划、历史价格台账与价格异常监控；（3）采购订单、请购外协、收货到货率与财务发票中心；（4）仓储库存、车间领料、出入库记录与拍照入库反馈及入库成功率统计；（5）物料清单（BOM）、拆箱齐套与设计变更；（6）制造车间工单、机加工序需求、图纸程序与工艺扭矩节拍；（7）质量检验记录、质检单、质检待入库与合格率；（8）项目人力、产能、任务报工与人员项目台账；（9）人事考勤打卡、排班、请假加班与外包管理；（10）审批流程中心与组织部门、员工、岗位、车间日历基础档案。本技能严格只读，严禁用于任何新增、修改、删除、审批、同步、导入或推送操作。
 ---
 
 # 制造业务全模块查询技能包（十大业务域受控只读版）
@@ -24,7 +24,7 @@ description: 查询华数锦明制造执行系统（MES/MOM）十大完整业务
 | 模块一 | 项目管理与现场协同 | 项目信息、计划看板、任务里程碑、项目成本、长交期大件、装配拆箱问题 | `references/project.md` |
 | 模块二 | 标准物料、需求计划与价格监控 | 标准物料库、分类匹配、最小起订量、物料需求计划、历史价格台账、价格异常监控 | `references/material.md` |
 | 模块三 | 采购执行、外协与财务发票 | 请购单、外协/机加申请、采购订单与关闭单、收货退货、到货率、**财务发票中心** | `references/procurement-invoice.md` |
-| 模块四 | 仓储库存、出入库与车间领料 | 车间领料出库记录、即时库存余额、物料分配发料、入库与上架日志、库位列表 | `references/warehouse.md` |
+| 模块四 | 仓储库存、出入库与入库反馈 | 车间领料出库记录、即时库存余额、物料分配发料、入库与上架日志、**拍照入库反馈问题台账与入库成功率统计** | `references/warehouse.md` |
 | 模块五 | 物料清单（BOM）与设计变更 | 设计 BOM 明细、拆箱齐套、下发历史、BOM 变更单主从表、设计变更率 | `references/bom.md` |
 | 模块六 | 制造工单、机加工序与工艺参数 | 制造工单、工序报工流转、制造/机加需求单、图纸与加工程序、螺丝扭矩与产线时序图 | `references/manufacture.md` |
 | 模块七 | 质量检验与质检待入库 | 质量检验记录、月度质检统计、质量整改详情、质检单主从表、质检待入库 | `references/quality.md` |
@@ -48,6 +48,8 @@ description: 查询华数锦明制造执行系统（MES/MOM）十大完整业务
 | 三·采购发票 | 财务发票台账查询 | GET | `/mes-api/InvoiceMain/GetListPaged` | `page`, `limit`, `InvoiceNo`, `SellerName`, `BuyerName`, `ReimburseUserName`, `IsOwn=false` |
 | 四·仓储 | 仓库领料出库记录 | GET | `/mes-api/WM_MaterialRequisitionRecord/GetListPaged` | `page`, `limit`, `ProjectCode`, `MaterialCode`, `MaterialName`, `RequisitionBillCode`, `RequisitionedBy` |
 | 四·仓储 | 物料入库与发料记录 | GET | `/mes-api/StockInLog/GetListPaged` | `page`, `limit`, `ProjectCode`, `MaterialCode`（发料分配用 `DistributeRecord/GetListPaged`） |
+| 四·仓储 | 入库反馈问题台账查询 | GET | `/mes-api/AIPhotoFeedback/GetListPaged` | `page`, `limit`, `sortField=Id`, `sortType=desc`, `companyCode`（`czhsjm`常州/`whhsjm`武汉）, `createrName`, `feedbackType`（`1`识别不准/`2`匹配不准/`3`无法入库/`4`页面异常/`9`其他）, `pipelineStage`, `severity`, `status`（`0`待处理/`1`处理中/`2`已处理）, `rootCause`, `createTimeStart`与`createTimeEnd`（须成对同传 `YYYY-MM-DD HH:mm:ss`；枚举详见 `references/warehouse.md`） |
+| 四·仓储 | 入库成功率与公司统计 | GET | `/mes-api/Warehousing/StockInStatsByCompany` | `startDate`（`YYYY-MM-DD`）, `endDate`（`YYYY-MM-DD`）, `companyCode`（可选 `czhsjm`/`whhsjm`）, `summaryOnly=true` |
 | 五·BOM | 项目物料清单（BOM） | GET | `/mes-api/Detail/GetListPaged` | `page`, `limit`, `ProjectCode`, `MaterialCode`, `MaterialName`, `Specification`, `Brand` |
 | 五·BOM | BOM 变更单主表 | GET | `/mes-api/AlterationBillHead/GetListPaged` | `page`, `limit`, `ProjectCode` |
 | 六·制造 | 制造工单与机加需求 | GET | `/mes-api/WorkOrders/GetListPaged` | `page`, `limit`（机加需求单用 `/mes-api/DemandBasicInfos/GetListPaged`） |

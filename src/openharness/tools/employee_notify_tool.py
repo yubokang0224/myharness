@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import html
 import json
 import logging
+import os
 import re
 import smtplib
 import ssl
@@ -26,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pypinyin import Style, lazy_pinyin
 
 from openharness.config import load_settings
-from openharness.config.paths import get_data_dir
+from openharness.config.paths import get_config_dir, get_data_dir
 from openharness.tools.base import BaseTool, ToolExecutionContext, ToolResult
 from openharness.utils.internal_api_auth import apply_internal_api_auth
 from openharness.utils.mes_agent_auth import (
@@ -550,28 +551,61 @@ def _render_email_html(title: str, content: str, sender_agent: str) -> str:
     )
 
 
-def _send_smtp_fallback(
+_DEFAULT_BUSINESS_CENTER_URL = "http://47.116.10.40:10100"
+
+
+def _is_csharp_api_ok(resp: httpx.Response) -> tuple[bool, str]:
+    """校验后端接口真实业务状态（拦截异常过滤器将报错包装成 HTTP 200 + isSuccess=false 的假成功）。"""
+    if resp.status_code >= 400:
+        return False, f"状态码 {resp.status_code}：{resp.text[:160]}"
+    try:
+        data = resp.json()
+    except Exception:
+        return False, f"返回非预期格式：{resp.text[:160]}"
+    if not isinstance(data, dict):
+        return False, f"返回结构异常：{resp.text[:160]}"
+    if (
+        data.get("success") is True
+        or data.get("isSuccess") is True
+        or data.get("IsSuccess") is True
+    ):
+        return True, ""
+    err_msg = (
+        data.get("errorMessage")
+        or data.get("ErrorMessage")
+        or data.get("message")
+        or data.get("detail")
+        or resp.text[:160]
+    )
+    return False, str(err_msg)
+
+
+def _send_smtp_direct(
     to_addrs: list[str],
     cc_addrs: list[str],
     subject: str,
     html_body: str,
-) -> bool:
-    """当本地运营后端邮件接口不可达时，尝试读取本地受保护的企业邮箱配置发送。"""
+) -> tuple[bool, str]:
+    """读取受保护的企业邮箱配置通过加密连接直接投递邮件（无中台白名单限制）。"""
     smtp_cfg: dict[str, Any] | None = None
     candidates = [
+        get_config_dir() / "skills" / "send-email" / "config" / "smtp.json",
         Path.cwd() / ".openharness" / "skills" / "send-email" / "config" / "smtp.json",
         Path(__file__).resolve().parents[3] / ".openharness" / "skills" / "send-email" / "config" / "smtp.json",
+        Path.home() / ".openharness" / "skills" / "send-email" / "config" / "smtp.json",
     ]
     for p in candidates:
         if p.is_file():
             try:
-                smtp_cfg = json.loads(p.read_text(encoding="utf-8"))
-                break
+                loaded = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and loaded.get("host") and loaded.get("user") and loaded.get("password"):
+                    smtp_cfg = loaded
+                    break
             except Exception:
                 continue
 
-    if not smtp_cfg or not smtp_cfg.get("host") or not smtp_cfg.get("user") or not smtp_cfg.get("password"):
-        return False
+    if not smtp_cfg:
+        return False, "未找到本地企业邮箱 smtp.json 配置"
 
     msg = MIMEMultipart("alternative")
     from_user = str(smtp_cfg["user"]).strip()
@@ -587,10 +621,15 @@ def _send_smtp_fallback(
     host = str(smtp_cfg["host"]).strip()
     port = int(smtp_cfg.get("port") or 465)
     ctx = ssl.create_default_context()
-    with smtplib.SMTP_SSL(host, port, context=ctx, timeout=15) as server:
-        server.login(from_user, str(smtp_cfg["password"]))
-        server.sendmail(from_user, all_rcpts, msg.as_string())
-    return True
+    try:
+        with smtplib.SMTP_SSL(host, port, context=ctx, timeout=15) as server:
+            server.login(from_user, str(smtp_cfg["password"]))
+            refused = server.sendmail(from_user, all_rcpts, msg.as_string())
+            if refused:
+                return False, f"部分收件人被服务器拒收：{refused}"
+        return True, ""
+    except Exception as exc:
+        return False, f"企业邮箱直连投递失败：{exc}"
 
 
 async def _send_enterprise_email(
@@ -602,18 +641,62 @@ async def _send_enterprise_email(
     sender_agent: str,
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """优先调用运营后端企业邮箱服务发送邮件，失败时支持受控企业邮箱直连回退。"""
-    to_addrs = [r.email for r in recipients if r.email]
-    cc_addrs = [r.email for r in cc_recipients if r.email and r.email not in to_addrs]
+    """三级可靠邮件发送通道：1) 企业邮箱直连投递 -> 2) 中台邮件接口 -> 3) 运营后端邮件接口（均严格核验真实成功标志）。"""
+    valid_to = [r for r in recipients if r.email]
+    to_addrs = [r.email for r in valid_to]
+    valid_cc = [r for r in cc_recipients if r.email and r.email not in to_addrs]
+    cc_addrs = [r.email for r in valid_cc]
     if not to_addrs:
         raise RuntimeError("所选收件人档案中均未登记有效电子邮箱地址")
 
     subject = title.strip() or f"【工作提醒】来自{sender_agent or '数字员工'}"
     html_body = _render_email_html(subject, content, sender_agent)
+    errors: list[str] = []
 
+    # 通道一：企业邮箱加密直连投递（实测最稳、不受中台白名单与包装异常影响）
+    smtp_ok, smtp_err = await asyncio.to_thread(
+        _send_smtp_direct, to_addrs, cc_addrs, subject, html_body
+    )
+    if smtp_ok:
+        return {
+            "channel": "email",
+            "via": "enterprise_smtp",
+            "to_count": len(to_addrs),
+            "cc_count": len(cc_addrs),
+        }
+    if smtp_err:
+        errors.append(smtp_err)
+
+    # 通道二：企业中台服务 /Email/SendEmail（与制造执行系统正式环境共用通道，支持服务器白名单直调）
+    bc_base = (os.environ.get("HSJM_BUSINESS_CENTER_URL") or _DEFAULT_BUSINESS_CENTER_URL).strip().rstrip("/")
+    if bc_base:
+        try:
+            async with httpx.AsyncClient(timeout=15.0, trust_env=False) as client:
+                bc_resp = await client.post(
+                    f"{bc_base}/Email/SendEmail",
+                    json={
+                        "recipients": [{"name": r.emp_name, "address": r.email} for r in valid_to],
+                        "cc": [{"name": r.emp_name, "address": r.email} for r in valid_cc],
+                        "subject": subject,
+                        "body": html_body,
+                        "type": "mes",
+                    },
+                )
+            bc_ok, bc_err = _is_csharp_api_ok(bc_resp)
+            if bc_ok:
+                return {
+                    "channel": "email",
+                    "via": "business_center",
+                    "to_count": len(to_addrs),
+                    "cc_count": len(cc_addrs),
+                }
+            errors.append(f"中台邮件服务返回失败：{bc_err}")
+        except Exception as exc:
+            errors.append(f"中台邮件服务连接异常：{exc}")
+
+    # 通道三：运营后端 /Email/Send（严格核验 success/isSuccess=true，拦截异常过滤器的假 200 响应）
     settings = load_settings()
     os_base = settings.internal_api.base_url.strip().rstrip("/")
-    os_err = ""
     if os_base:
         try:
             resolved_url, headers, _ = apply_internal_api_auth(
@@ -635,26 +718,19 @@ async def _send_enterprise_email(
                     },
                     headers=headers,
                 )
-                if resp.status_code < 400:
-                    return {
-                        "channel": "email",
-                        "via": "os_service",
-                        "to_count": len(to_addrs),
-                        "cc_count": len(cc_addrs),
-                    }
-                os_err = f"运营后端邮件接口返回 {resp.status_code}：{resp.text[:160]}"
+            os_ok, os_err = _is_csharp_api_ok(resp)
+            if os_ok:
+                return {
+                    "channel": "email",
+                    "via": "os_service",
+                    "to_count": len(to_addrs),
+                    "cc_count": len(cc_addrs),
+                }
+            errors.append(f"运营后端邮件接口返回失败：{os_err}")
         except Exception as exc:
-            os_err = f"运营后端邮件接口调用异常：{exc}"
+            errors.append(f"运营后端邮件接口调用异常：{exc}")
 
-    ok = await asyncio.to_thread(_send_smtp_fallback, to_addrs, cc_addrs, subject, html_body)
-    if ok:
-        return {
-            "channel": "email",
-            "via": "smtp_config",
-            "to_count": len(to_addrs),
-            "cc_count": len(cc_addrs),
-        }
-    raise RuntimeError(os_err or "邮件发送失败：未配置可用的企业邮箱发信服务")
+    raise RuntimeError("；".join(errors) or "邮件发送失败：所有发信通道均不可用")
 
 
 def _write_notification_audit(entry: dict[str, Any]) -> None:

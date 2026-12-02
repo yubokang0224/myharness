@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from openharness.tools import create_default_tool_registry
@@ -88,6 +89,22 @@ def test_tools_registered_in_default_registry() -> None:
     names = {t.name for t in reg.list_tools()}
     assert "employee_contact_lookup" in names
     assert "employee_notify" in names
+
+
+def test_csharp_api_wrapped_false_success_is_rejected() -> None:
+    """确认后端异常过滤器返回的 HTTP 200 + isSuccess=false 会被准确识别为失败而非误判成功。"""
+    fake_200_fail = httpx.Response(
+        200,
+        json={"httpStatusCode": 200, "isSuccess": False, "errorMessage": "出现异常,请稍后重试"},
+    )
+    ok, err = notify_mod._is_csharp_api_ok(fake_200_fail)
+    assert ok is False
+    assert "出现异常" in err
+
+    real_ok = httpx.Response(200, json={"success": True, "message": "邮件发送成功"})
+    ok2, err2 = notify_mod._is_csharp_api_ok(real_ok)
+    assert ok2 is True
+    assert err2 == ""
 
 
 @pytest.mark.asyncio

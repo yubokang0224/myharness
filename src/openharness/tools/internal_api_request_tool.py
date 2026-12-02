@@ -149,7 +149,7 @@ class InternalApiRequestTool(BaseTool):
             return ToolResult(output=f"internal_api_request failed: {exc}", is_error=True)
 
         content_type = response.headers.get("content-type", "")
-        body = response.text
+        body = _compact_oversized_mes_json(str(response.url), response.text)
         if len(body) > arguments.max_chars:
             body = body[: arguments.max_chars].rstrip() + "\n...[truncated]"
 
@@ -786,3 +786,162 @@ def _set_if_missing(body: dict[str, Any], key: str, value: str) -> None:
     if key in body and body[key]:
         return
     body[key] = value
+
+
+# 入库反馈核心标量字段顺序（确保关键业务字段始终排在前面不被截断）
+_AIPHOTO_FEEDBACK_SCALAR_KEYS = (
+    "id",
+    "photoTaskId",
+    "companyCode",
+    "feedbackType",
+    "pipelineStage",
+    "severity",
+    "status",
+    "rootCause",
+    "description",
+    "handleRemark",
+    "handleTime",
+    "createrName",
+    "createTime",
+    "modifierName",
+    "modifyTime",
+    "ocrType",
+    "deliveryNoteType",
+    "taskStatus",
+    "totalRowCount",
+    "matchedRowCount",
+    "unmatchedRowCount",
+    "hasAnalyzeError",
+    "analyzeError",
+    "agentStatus",
+)
+
+
+def _summarize_feedback_snapshot(raw_snapshot: Any, *, detail_mode: bool = False) -> dict[str, Any] | None:
+    """从入库反馈超长页面快照中提取合同号与异常物料行摘要，防止数十千字节原始快照淹没核心业务字段。"""
+    if not isinstance(raw_snapshot, str) or not raw_snapshot.strip():
+        return None
+    try:
+        parsed = json.loads(raw_snapshot)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+
+    rows = parsed.get("rows")
+    if not isinstance(rows, list):
+        return None
+
+    contract_nos: list[str] = []
+    abnormal_rows: list[dict[str, Any]] = []
+    sample_rows: list[dict[str, Any]] = []
+
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        receipt = row.get("receipt") if isinstance(row.get("receipt"), dict) else {}
+        matched = row.get("matched") if isinstance(row.get("matched"), dict) else {}
+        cno = str(row.get("contractNo") or receipt.get("contractNo") or matched.get("contractNo") or "").strip()
+        if cno and cno not in contract_nos:
+            contract_nos.append(cno)
+
+        is_matched = bool(row.get("isMatched", True))
+        is_alloc_ok = bool(row.get("isAllocationCorrect", True))
+        compact_row = {
+            "rowNo": row.get("rowNo"),
+            "contractNo": cno,
+            "materialCode": row.get("materialCode") or matched.get("materialCode") or "",
+            "materialName": row.get("materialName") or receipt.get("materialName") or "",
+            "specification": row.get("specification") or receipt.get("specification") or "",
+            "quantity": row.get("quantity"),
+            "allocatedQuantity": row.get("allocatedQuantity"),
+            "isMatched": is_matched,
+            "isAllocationCorrect": is_alloc_ok,
+            "matchDescription": row.get("matchDescription") or "",
+            "allocationDetails": row.get("allocationDetails") or "",
+        }
+        if not is_matched or not is_alloc_ok:
+            if len(abnormal_rows) < (20 if detail_mode else 2):
+                abnormal_rows.append(compact_row)
+        elif detail_mode and len(sample_rows) < 12:
+            sample_rows.append(compact_row)
+
+    summary: dict[str, Any] = {
+        "rowCount": len(rows),
+        "contractNos": contract_nos[:10],
+    }
+    if abnormal_rows:
+        summary["abnormalRows"] = abnormal_rows
+    if detail_mode and sample_rows:
+        summary["sampleMatchedRows"] = sample_rows
+    editable_ocr = str(parsed.get("editableOcrText") or "").strip()
+    if detail_mode and editable_ocr:
+        summary["editableOcrTextPreview"] = editable_ocr[:800]
+    return summary
+
+
+def _compact_feedback_item(item: dict[str, Any], *, detail_mode: bool = False) -> dict[str, Any]:
+    """整理单条入库反馈记录，前置标量业务字段并压缩大体积诊断快照。"""
+    out: dict[str, Any] = {}
+    for key in _AIPHOTO_FEEDBACK_SCALAR_KEYS:
+        if key in item:
+            out[key] = item[key]
+
+    snap_summary = _summarize_feedback_snapshot(item.get("pageSnapshotJson"), detail_mode=detail_mode)
+    if snap_summary:
+        out["snapshotSummary"] = snap_summary
+
+    agent_analysis = item.get("agentAnalysisJson")
+    if isinstance(agent_analysis, str) and agent_analysis.strip():
+        max_analysis = 2000 if detail_mode else 400
+        out["agentAnalysisPreview"] = (
+            agent_analysis[:max_analysis] + "...[truncated]"
+            if len(agent_analysis) > max_analysis
+            else agent_analysis
+        )
+
+    if detail_mode:
+        trace_raw = item.get("operationTraceJson")
+        if isinstance(trace_raw, str) and trace_raw.strip():
+            out["operationTracePreview"] = trace_raw[:2000]
+        corrected_raw = item.get("correctedRowsJson")
+        if isinstance(corrected_raw, str) and corrected_raw.strip():
+            out["correctedRowsPreview"] = corrected_raw[:1500]
+    return out
+
+
+def _compact_oversized_mes_json(url: str, body: str) -> str:
+    """对单条携带超大页面快照的入库反馈接口响应执行结构化瘦身，避免核心业务字段被截断。"""
+    if not body:
+        return body
+    lower_path = urlsplit(url).path.lower().rstrip("/")
+    is_list = lower_path.endswith("/aiphotofeedback/getlistpaged")
+    is_detail = lower_path.endswith("/aiphotofeedback/get")
+    if not is_list and not is_detail:
+        return body
+
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return body
+
+    if is_list and isinstance(payload, dict) and isinstance(payload.get("data"), list):
+        compacted_rows = [
+            _compact_feedback_item(row, detail_mode=False) if isinstance(row, dict) else row
+            for row in payload["data"]
+        ]
+        result = {
+            "total": payload.get("total", len(compacted_rows)),
+            "data": compacted_rows,
+        }
+        return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+
+    if is_detail and isinstance(payload, dict):
+        if isinstance(payload.get("backResult"), dict):
+            wrapped = dict(payload)
+            wrapped["backResult"] = _compact_feedback_item(payload["backResult"], detail_mode=True)
+            return json.dumps(wrapped, ensure_ascii=False, separators=(",", ":"))
+        if "id" in payload or "feedbackType" in payload:
+            return json.dumps(_compact_feedback_item(payload, detail_mode=True), ensure_ascii=False, separators=(",", ":"))
+
+    return body

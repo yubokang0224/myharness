@@ -157,13 +157,14 @@ _MES_ROUTE_MODULES: list[tuple[tuple[str, ...], str, str]] = [
             "arrivalrate",
             "planarrivalrate",
             "invoice",
-            "aiphotofeedback",
         ),
         "supply",
         "物料采购与发票模块",
     ),
     (
         (
+            "aiphotofeedback",
+            "aiphoto",
             "wm_materialrequisition",
             "inventorybalance",
             "materialinventory",
@@ -180,7 +181,7 @@ _MES_ROUTE_MODULES: list[tuple[tuple[str, ...], str, str]] = [
             "bomdistribute",
         ),
         "warehouse",
-        "仓储领料与清单模块",
+        "仓储出入库与反馈模块",
     ),
     (
         (

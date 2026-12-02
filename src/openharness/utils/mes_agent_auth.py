@@ -85,6 +85,7 @@ _MES_SAFE_QUERY_PREFIXES = (
     "count",
     "executequery",
     "preview",
+    "stockinstats",
 )
 
 
